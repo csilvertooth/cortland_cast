@@ -1,7 +1,7 @@
 {
   "domain": "cortland_cast",
   "name": "Cortland Cast",
-  "version": "1.0.0",
+  "version": "0.1.2",
   "documentation": "https://github.com/csilvertooth/cortland_cast#readme",
   "issue_tracker": "https://github.com/csilvertooth/cortland_cast/issues",
   "codeowners": [
