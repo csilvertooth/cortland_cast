@@ -562,10 +562,24 @@ class CortlandCastController(MediaPlayerEntity):
             try:
                 async with self._session.get(f"{self._base_url}/playlist_tracks", params={"name": playlist_name}, timeout=ClientTimeout(total=30)) as resp:
                     if resp.status == 200:
-                        tracks = await resp.json()
-                        _LOGGER.debug("Playlist %s: %s tracks", playlist_name, len(tracks))
+                        data = await resp.json()
+                        if isinstance(data, dict):
+                            tracks = data.get("tracks", [])
+                            truncated = data.get("truncated", False)
+                            total = data.get("total", 0)
+                            _LOGGER.debug("Playlist %s: %s/%s tracks (truncated: %s)", playlist_name, len(tracks), total, truncated)
+                        else:
+                            # Handle backward compatibility with old list format
+                            tracks = data if isinstance(data, list) else []
+                            _LOGGER.debug("Playlist %s: %s tracks (legacy format)", playlist_name, len(tracks))
+
                         for track in (tracks or []):
-                            name = track if isinstance(track, str) else track.get('name', 'Unknown')
+                            if isinstance(track, str):
+                                name = track
+                            elif isinstance(track, dict):
+                                name = track.get('name', 'Unknown')
+                            else:
+                                name = str(track)
                             children.append(BrowseMedia(
                                 title=name,
                                 media_class=MediaClass.TRACK,
