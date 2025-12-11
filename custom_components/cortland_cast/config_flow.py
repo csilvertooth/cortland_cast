@@ -9,7 +9,7 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.data_entry_flow import FlowResult
 
-from .const import DOMAIN, CONF_SHOW_PANEL
+from .const import DOMAIN, CONF_SHOW_PANEL, CONF_DEBUG_LOGGING
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -59,12 +59,14 @@ class AppleMusicOptionsFlow(config_entries.OptionsFlow):
             CONF_PORT, self._entry.data.get(CONF_PORT, 7766)
         )
         current_show = self._entry.options.get(CONF_SHOW_PANEL, True)
+        current_debug = self._entry.options.get(CONF_DEBUG_LOGGING, False)
 
         schema = vol.Schema(
             {
                 vol.Required(CONF_HOST, default=current_host): str,
                 vol.Required(CONF_PORT, default=current_port): int,
                 vol.Required(CONF_SHOW_PANEL, default=current_show): bool,
+                vol.Required(CONF_DEBUG_LOGGING, default=current_debug): bool,
             }
         )
 

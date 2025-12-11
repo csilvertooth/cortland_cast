@@ -19,6 +19,10 @@ from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
+# Constants for volume control
+VOLUME_STEP = 0.05  # 5% volume steps
+DEFAULT_VOLUME_ON_ENABLE = 0.20  # 20% volume when first enabling
+
 
 class AppleMusicAirPlayDevice(MediaPlayerEntity):
     """Representation of an AirPlay device controlled through Music.app."""
@@ -44,26 +48,32 @@ class AppleMusicAirPlayDevice(MediaPlayerEntity):
         self.platform = None
         
         self._attr_name = device_name
-        self._attr_unique_id = f"apple_music_airplay_{device_id}"
+        self._attr_unique_id = f"apple_music_airplay_{entry.entry_id}_{device_id}"
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"airplay_{device_id}")},
+            identifiers={(DOMAIN, f"airplay_{entry.entry_id}_{device_id}")},
             name=device_name,
             manufacturer="Apple",
             model="AirPlay Device",
-            via_device=(DOMAIN, "server"),
+            via_device=(DOMAIN, f"server_{entry.entry_id}"),
         )
         
         # State tracking
         self._attr_state = MediaPlayerState.IDLE
         self._attr_volume_level = 0.5
         self._is_active = False
+
+        # No artwork for AirPlay devices - completely disable entity picture
+        self._attr_entity_picture = None
+        self._attr_media_image_url = None
+        self._attr_entity_picture_local = None
+        self._attr_icon = "mdi:speaker"  # Explicit icon instead of thumbnail
         
-        # Supported features - add GROUPING so devices appear in join interface
+        # Supported features
         self._attr_supported_features = (
             MediaPlayerEntityFeature.VOLUME_SET
             | MediaPlayerEntityFeature.TURN_ON
             | MediaPlayerEntityFeature.TURN_OFF
-            | MediaPlayerEntityFeature.GROUPING
+            | MediaPlayerEntityFeature.GROUPING  # Keep GROUPING for join interface
         )
 
     @property
@@ -71,7 +81,7 @@ class AppleMusicAirPlayDevice(MediaPlayerEntity):
         """Return the state of the device."""
         if self._is_active:
             # When active, inherit state from main player
-            if main_player := self.hass.data.get(DOMAIN, {}).get("player_ref"):
+            if main_player := self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {}).get("player_ref"):
                 return main_player.state
             return MediaPlayerState.ON
         return MediaPlayerState.OFF
@@ -87,21 +97,34 @@ class AppleMusicAirPlayDevice(MediaPlayerEntity):
         return self._is_active
 
     async def async_set_volume_level(self, volume: float) -> None:
-        """Set volume level for this AirPlay device."""
-        level = int(round(volume * 100))
+        """Set volume level for this AirPlay device.
+        
+        Volume is rounded to 5% increments to ensure consistent control.
+        """
+        # Round volume to nearest 5% step
+        rounded_volume = round(volume / VOLUME_STEP) * VOLUME_STEP
+        # Clamp between 0 and 1
+        rounded_volume = max(0.0, min(1.0, rounded_volume))
+        level = int(round(rounded_volume * 100))
+        
+        _LOGGER.debug("Setting volume for %s: requested=%.2f, rounded=%.2f (%d%%)", 
+                     self._device_name, volume, rounded_volume, level)
         try:
             async with self._session.post(
                 f"{self._base_url}/airplay/set_volume",
                 json={"device_id": self._device_id, "volume": level}
             ) as response:
                 if response.status == 200:
-                    self._attr_volume_level = volume
+                    self._attr_volume_level = rounded_volume
                     self.async_write_ha_state()
         except Exception as e:
             _LOGGER.error("Failed to set AirPlay device volume: %s", e)
 
     async def async_turn_on(self) -> None:
-        """Activate this AirPlay device."""
+        """Activate this AirPlay device.
+        
+        When first enabling a device, volume is automatically set to 20%.
+        """
         try:
             _LOGGER.info("Turning ON AirPlay device: %s (%s)", self._device_name, self._device_id)
             # Get currently active devices
@@ -124,8 +147,13 @@ class AppleMusicAirPlayDevice(MediaPlayerEntity):
                     self.async_write_ha_state()
                     _LOGGER.info("Successfully activated AirPlay device: %s", self._device_name)
 
+                    # Set volume to default 20% when first enabling
+                    await self.async_set_volume_level(DEFAULT_VOLUME_ON_ENABLE)
+                    _LOGGER.info("Set volume to %d%% for newly enabled device: %s", 
+                               int(DEFAULT_VOLUME_ON_ENABLE * 100), self._device_name)
+
                     # Notify main player to update group members
-                    main_player = self.hass.data.get(DOMAIN, {}).get("player_ref")
+                    main_player = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {}).get("player_ref")
                     if main_player:
                         await main_player._update_group_members()
                 else:
@@ -159,7 +187,7 @@ class AppleMusicAirPlayDevice(MediaPlayerEntity):
                     _LOGGER.info("Successfully deactivated AirPlay device: %s", self._device_name)
 
                     # Notify main player to update group members
-                    main_player = self.hass.data.get(DOMAIN, {}).get("player_ref")
+                    main_player = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {}).get("player_ref")
                     if main_player:
                         await main_player._update_group_members()
                 else:
@@ -245,7 +273,7 @@ class AppleMusicAirPlayDevice(MediaPlayerEntity):
                     )
 
                     # Notify main player to recompute group members
-                    main_player = self.hass.data.get(DOMAIN, {}).get("player_ref")
+                    main_player = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {}).get("player_ref")
                     if main_player:
                         await main_player._update_group_members()
                 else:
@@ -263,3 +291,29 @@ class AppleMusicAirPlayDevice(MediaPlayerEntity):
                 exc_info=True,
             )
             raise
+
+    async def async_join_players(self, group_members: list[str]) -> None:
+        """AirPlay devices can only join to their associated controller.
+        
+        When joining a group, volume is automatically set to 20%.
+        """
+        # Check if this join request comes from our associated controller
+        if len(group_members) == 1:
+            requesting_entity = group_members[0]
+            # Try to find if this entity ID corresponds to our controller
+            if controller := self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {}).get("player_ref"):
+                if controller.entity_id == requesting_entity:
+                    # Allow joining to our own controller
+                    self._is_active = True
+                    self.async_write_ha_state()
+                    controller._attr_group_members = [self.entity_id] if controller._attr_group_members is None else controller._attr_group_members + [self.entity_id]
+                    controller.async_write_ha_state()
+                    
+                    # Set volume to default 20% when joining a group
+                    await self.async_set_volume_level(DEFAULT_VOLUME_ON_ENABLE)
+                    _LOGGER.info("AirPlay device '%s' joined to controller with volume set to %d%%", 
+                               self._device_name, int(DEFAULT_VOLUME_ON_ENABLE * 100))
+                    return
+
+        # Reject all other join requests
+        raise ValueError(f"Cannot join AirPlay device '{self._device_name}' to entities other than its associated controller")

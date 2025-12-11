@@ -24,10 +24,13 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import DOMAIN, CONF_DEBUG_LOGGING
 
 _LOGGER = logging.getLogger(__name__)
 _LOGGER.error("LOADED cortland_cast/media_player.py VERSION 0.9.0")
+
+# Note: Playlist and Artist artwork uses default icons when no artwork found.
+# Server returns blank PNG placeholders. Future versions will support custom artwork.
 
 SCAN_INTERVAL = timedelta(seconds=5)
 
@@ -41,17 +44,27 @@ async def async_setup_entry(
     player = CortlandCastController(hass, config_entry)
     async_add_entities([player])
     hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN]["player_ref"] = player
-    hass.data[DOMAIN]["config_entry"] = config_entry
-    hass.data[DOMAIN]["airplay_devices"] = {}
-    
+    entry_id = config_entry.entry_id
+    hass.data[DOMAIN].setdefault(entry_id, {})
+    hass.data[DOMAIN][entry_id]["player_ref"] = player
+    hass.data[DOMAIN][entry_id]["config_entry"] = config_entry
+    hass.data[DOMAIN][entry_id]["airplay_devices"] = {}
+
+    # Configure debug logging if enabled
+    debug_logging = config_entry.options.get(CONF_DEBUG_LOGGING, False)
+    if debug_logging:
+        _LOGGER.setLevel(logging.DEBUG)
+        _LOGGER.info("Debug logging enabled for Cortland Cast integration")
+    else:
+        _LOGGER.setLevel(logging.INFO)
+
     # Create a wrapper that properly adds entities with update=True
     async def add_airplay_entities(entities):
         """Add AirPlay entities with proper platform registration."""
         async_add_entities(entities, update_before_add=True)
-    
-    hass.data[DOMAIN]["add_entities"] = add_airplay_entities
-    
+
+    hass.data[DOMAIN][entry_id]["add_entities"] = add_airplay_entities
+
     # Start AirPlay device discovery
     hass.async_create_task(_discover_airplay_devices(hass, player))
 
@@ -59,46 +72,49 @@ async def async_setup_entry(
 async def _discover_airplay_devices(hass: HomeAssistant, player: CortlandCastController) -> None:
     """Discover and create AirPlay device entities."""
     from .airplay_device import AppleMusicAirPlayDevice
-    
-    # Initial discovery immediately  
+
+    entry_id = player._entry.entry_id
+    entry_data = hass.data[DOMAIN][entry_id]
+
+    # Initial discovery immediately
     await asyncio.sleep(5)  # Wait a bit for player to initialize
-    
+
     while True:
         try:
             base_url = player._base_url
             session = player._session
-            
+
             async with session.get(f"{base_url}/airplay/devices") as resp:
                 if resp.status == 200:
                     devices = await resp.json()
-                    _LOGGER.info("Found %s AirPlay devices from server", len(devices))
-                    existing_ids = hass.data[DOMAIN].get("airplay_devices", {})
+                    _LOGGER.info("Found %s AirPlay devices from server for entry %s", len(devices), entry_id)
+                    existing_ids = entry_data.get("airplay_devices", {})
                     new_entities = []
-                    
+
                     for device in devices:
                         device_id = device.get("id")
                         device_name = device.get("name")
-                        
+
                         if not device_id or not device_name:
                             _LOGGER.debug("Skipping device with missing id or name: %s", device)
                             continue
-                        
+
                         # Update existing or create new
                         if device_id in existing_ids:
                             _LOGGER.debug("Updating existing device: %s", device_name)
                             existing_ids[device_id].update_from_server_data(device)
                         else:
-                            config_entry = hass.data[DOMAIN].get("config_entry")
-                            _LOGGER.info("Creating new AirPlay device entity: %s (%s)", device_name, device_id)
+                            config_entry = entry_data.get("config_entry")
+                            _LOGGER.info("Creating new AirPlay device entity: %s (%s) for entry %s", device_name, device_id, entry_id)
                             airplay_entity = AppleMusicAirPlayDevice(
                                 hass, config_entry, device_id, device_name, base_url
                             )
                             airplay_entity.update_from_server_data(device)
                             new_entities.append(airplay_entity)
                             existing_ids[device_id] = airplay_entity
-                    
+
                     if new_entities:
-                        add_entities_func = hass.data[DOMAIN].get("add_entities")
+                        add_entities_func = entry_data.get("add_entities")
                         if add_entities_func:
                             _LOGGER.info("Adding %s new AirPlay device entities to Home Assistant", len(new_entities))
                             # Note: Dynamically added entities may show a platform warning in logs
@@ -106,10 +122,10 @@ async def _discover_airplay_devices(hass: HomeAssistant, player: CortlandCastCon
                             await add_entities_func(new_entities)
                             _LOGGER.info("Entities added successfully")
                         else:
-                            _LOGGER.error("add_entities function not found in hass.data")
-                    
-                    hass.data[DOMAIN]["airplay_devices"] = existing_ids
-                    
+                            _LOGGER.error("add_entities function not found in hass.data for entry %s", entry_id)
+
+                    entry_data["airplay_devices"] = existing_ids
+
                     # Update main player group members
                     # Use actual entity_id from the entity, not manually constructed
                     active_entity_ids = [
@@ -121,10 +137,10 @@ async def _discover_airplay_devices(hass: HomeAssistant, player: CortlandCastCon
                     if active_entity_ids:
                         _LOGGER.debug("Updated group members: %s", active_entity_ids)
                     player.async_write_ha_state()
-                    
+
         except Exception as e:
-            _LOGGER.error("AirPlay discovery error: %s", e, exc_info=True)
-        
+            _LOGGER.error("AirPlay discovery error for entry %s: %s", entry_id, e, exc_info=True)
+
         await asyncio.sleep(30)  # Poll every 30 seconds
 
 
@@ -143,12 +159,17 @@ class CortlandCastController(MediaPlayerEntity):
         self._session = async_get_clientsession(hass)
         self._ws_task = None
         self._ws_connected = False
+        self._computer_name = None
 
+        # Fetch computer name for better entity naming - do this during setup
+        self._computer_name = "Cortland Cast Controller"  # Default fallback
+
+        # Set initial name, will be updated when computer name is fetched
         self._attr_name = "Cortland Cast Controller"
         self._attr_unique_id = f"cortland_cast_controller_{entry.entry_id}"
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, "server")},
-            name="Cortland Cast Controller",
+            identifiers={(DOMAIN, f"server_{entry.entry_id}")},
+            name=f"Cortland Cast Controller {entry.entry_id[:8]}",
             manufacturer="Cortland Cast",
             model="Music + AirPlay",
         )
@@ -171,6 +192,23 @@ class CortlandCastController(MediaPlayerEntity):
         )
     async def async_added_to_hass(self) -> None:
         """Load initial state and start WebSocket."""
+        # Fetch computer name for entity naming
+        try:
+            async with self._session.get(f"{self._base_url}/computer_name", timeout=ClientTimeout(total=5)) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    computer_name = data.get('computer_name', 'Cortland Cast Server')
+                    self._computer_name = f"Music on {computer_name}"
+                    self._attr_name = self._computer_name
+                    _LOGGER.info(f"Set entity name to: {self._computer_name}")
+                else:
+                    self._computer_name = "Cortland Cast Controller"
+                    self._attr_name = self._computer_name
+        except Exception as e:
+            _LOGGER.warning(f"Failed to get computer name: {e}")
+            self._computer_name = "Cortland Cast Controller"
+            self._attr_name = self._computer_name
+
         # Initial state load
         await self._poll_now_playing()
         # Start WebSocket for real-time updates
@@ -237,9 +275,9 @@ class CortlandCastController(MediaPlayerEntity):
                     self.async_write_ha_state()
                 elif event_type == "shuffle":
                     inner_data = data.get("data", {})
-                    if shuf := inner_data.get("enabled"):
-                        self._attr_shuffle = bool(shuf)
-                    self.schedule_update_ha_state(force_refresh=False)
+                    if "enabled" in inner_data:
+                        self._attr_shuffle = bool(inner_data.get("enabled"))
+                        _LOGGER.debug("Shuffle updated via WebSocket: %s", self._attr_shuffle)
                     self.async_write_ha_state()
                 elif event_type == "repeat":
                     inner_data = data.get("data", {})
@@ -255,10 +293,11 @@ class CortlandCastController(MediaPlayerEntity):
                 elif event_type == "airplay_devices":
                     inner_data = data.get("data", {})
                     devices = inner_data.get("devices", [])
-                    _LOGGER.debug("WS airplay_devices update: %s devices", len(devices))
+                    _LOGGER.debug("WS airplay_devices update: %s devices for entry %s", len(devices), self._entry.entry_id)
 
-                    # Update AirPlay device entities
-                    airplay_devices = self.hass.data.get(DOMAIN, {}).get("airplay_devices", {})
+                    # Update AirPlay device entities - per entry
+                    entry_data = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {})
+                    airplay_devices = entry_data.get("airplay_devices", {})
                     active_entity_ids = []
 
                     for device_data in devices:
@@ -409,6 +448,10 @@ class CortlandCastController(MediaPlayerEntity):
                         media_class = MediaClass.PLAYLIST
                         for item in (items or []):
                             name = item
+                            # Add thumbnail for playlists
+                            import urllib.parse
+                            encoded_name = urllib.parse.quote(name)
+                            thumbnail = f"{self._base_url}/playlist_artwork?name={encoded_name}"
                             children.append(BrowseMedia(
                                 title=name,
                                 media_class=media_class,
@@ -416,6 +459,7 @@ class CortlandCastController(MediaPlayerEntity):
                                 media_content_type=MediaType.MUSIC,
                                 can_play=True,
                                 can_expand=True,
+                                thumbnail=thumbnail,
                             ))
             except Exception as e:
                 _LOGGER.warning("Browse %s failed: %s", media_content_id, e)
@@ -443,12 +487,17 @@ class CortlandCastController(MediaPlayerEntity):
                 _LOGGER.warning("Browse %s failed: %s", media_content_id, e)
                 items = []
 
-            # Group items by first letter
+            # Group items by first letter, ignoring "The " prefix for grouping
             letter_groups = {}
             for item in items:
                 name = item.strip()
                 if name:
-                    first_char = name[0].upper()
+                    # Remove leading "The" for grouping purposes, but keep original name for display
+                    grouping_name = name.lower()
+                    if grouping_name.startswith('the '):
+                        grouping_name = grouping_name[4:]  # Remove "the " prefix
+
+                    first_char = grouping_name[0].upper()
                     if not first_char.isalpha():
                         first_char = '#'  # Non-alphabet characters go to '#'
                     if first_char not in letter_groups:
@@ -501,22 +550,39 @@ class CortlandCastController(MediaPlayerEntity):
                         _LOGGER.warning("Browse %s:%s failed: %s", category, letter, e)
                         items = []
 
-                    # Filter items for this letter
+                    # Filter items for this letter using the same grouping logic
                     filtered_items = []
                     is_numeric = letter == '#'
                     for item in items:
                         name = item.strip()
                         if name:
-                            first_char = name[0].upper()
+                            # Use the same logic as grouping to determine which letter this item belongs to
+                            grouping_name = name.lower()
+                            if grouping_name.startswith('the '):
+                                grouping_name = grouping_name[4:]  # Remove "the " prefix
+
+                            first_char = grouping_name[0].upper()
+                            if not first_char.isalpha():
+                                first_char = '#'  # Non-alphabet characters go to '#'
+
                             if is_numeric:
-                                if not first_char.isalpha():
+                                if first_char == '#':
                                     filtered_items.append(name)
                             else:
                                 if first_char == letter:
                                     filtered_items.append(name)
 
-                    # Sort filtered items
-                    filtered_items.sort()
+                    # Sort filtered items, ignoring leading articles (The, A, An)
+                    def sort_key(item):
+                        """Sort key that ignores leading articles."""
+                        # Convert to lowercase for case-insensitive comparison
+                        item_lower = item.strip().lower()
+                        # Remove leading 'the' article
+                        if item_lower.startswith('the '):
+                            return item_lower[4:]
+                        return item_lower
+
+                    filtered_items.sort(key=sort_key)
 
                     media_class_map = {
                         "playlists": MediaClass.PLAYLIST,
@@ -529,11 +595,16 @@ class CortlandCastController(MediaPlayerEntity):
                         can_drill = category in ["playlists", "albums", "artists"]
                         thumbnail = None
 
-                        # Add album artwork only for albums
+                        # Add thumbnails for albums, artists, and playlists
+                        import urllib.parse
+                        encoded_name = urllib.parse.quote(name)
+
                         if category == "albums":
-                            import urllib.parse
-                            encoded_name = urllib.parse.quote(name)
                             thumbnail = f"{self._base_url}/album_artwork?name={encoded_name}"
+                        elif category == "artists":
+                            thumbnail = f"{self._base_url}/artist_artwork?name={encoded_name}"
+                        elif category == "playlists":
+                            thumbnail = f"{self._base_url}/playlist_artwork?name={encoded_name}"
 
                         children.append(BrowseMedia(
                             title=name,
@@ -573,15 +644,17 @@ class CortlandCastController(MediaPlayerEntity):
                             tracks = data if isinstance(data, list) else []
                             _LOGGER.debug("Playlist %s: %s tracks (legacy format)", playlist_name, len(tracks))
 
-                        for track in (tracks or []):
+                        for idx, track in enumerate(tracks or [], start=1):
                             if isinstance(track, str):
                                 name = track
                             elif isinstance(track, dict):
                                 name = track.get('name', 'Unknown')
                             else:
                                 name = str(track)
+                            # Add track number to title
+                            title = f"{idx}. {name}"
                             children.append(BrowseMedia(
-                                title=name,
+                                title=title,
                                 media_class=MediaClass.TRACK,
                                 media_content_id=f"track:playlist:{playlist_name}:{name}",
                                 media_content_type=MediaType.TRACK,
@@ -609,17 +682,38 @@ class CortlandCastController(MediaPlayerEntity):
                 async with self._session.get(f"{self._base_url}/album_tracks", params={"name": album_name}, timeout=ClientTimeout(total=30)) as resp:
                     if resp.status == 200:
                         tracks = await resp.json()
-                        _LOGGER.debug("Album %s: %s tracks", album_name, len(tracks))
+                        _LOGGER.debug("Album %s: %s tracks, data type: %s", album_name,len(tracks), type(tracks))
+                        if tracks:
+                            _LOGGER.debug("First track sample: %s", tracks[0] if tracks else "none")
+                        
                         for track in (tracks or []):
-                            name = track if isinstance(track, str) else track.get('name', 'Unknown')
-                            children.append(BrowseMedia(
-                                title=name,
-                                media_class=MediaClass.TRACK,
-                                media_content_id=f"track:{album_name}:{name}",
-                                media_content_type=MediaType.TRACK,
-                                can_play=True,  # Individual tracks now supported
-                                can_expand=False,
-                            ))
+                            # Handle new format with track numbers from Apple Music
+                            name = None
+                            title = None
+                            
+                            if isinstance(track, dict):
+                                track_num = track.get('track_number', 0)
+                                name = track.get('name', 'Unknown')
+                                # Use actual track number from Apple Music, or omit if 0
+                                if track_num > 0:
+                                    title = f"{track_num}. {name}"
+                                else:
+                                    title = name
+                            else:
+                                # Fallback for old string format
+                                name = str(track)
+                                title = name
+                            
+                            # Only add if we have valid data
+                            if name and title:
+                                children.append(BrowseMedia(
+                                    title=title,
+                                    media_class=MediaClass.TRACK,
+                                    media_content_id=f"track:{album_name}:{name}",
+                                    media_content_type=MediaType.TRACK,
+                                    can_play=True,  # Individual tracks now supported
+                                    can_expand=False,
+                                ))
             except Exception as e:
                 _LOGGER.warning("Album tracks failed: %s", e)
 
@@ -644,6 +738,10 @@ class CortlandCastController(MediaPlayerEntity):
                         _LOGGER.debug("Artist %s: %s albums", artist_name, len(albums))
                         for album in (albums or []):
                             name = album
+                            # Add album artwork for artist albums
+                            import urllib.parse
+                            encoded_name = urllib.parse.quote(name)
+                            thumbnail = f"{self._base_url}/album_artwork?name={encoded_name}"
                             children.append(BrowseMedia(
                                 title=name,
                                 media_class=MediaClass.ALBUM,
@@ -651,6 +749,7 @@ class CortlandCastController(MediaPlayerEntity):
                                 media_content_type=MediaType.ALBUM,
                                 can_play=True,
                                 can_expand=True,
+                                thumbnail=thumbnail,
                             ))
             except Exception as e:
                 _LOGGER.warning("Artist albums failed: %s", e)
@@ -685,12 +784,11 @@ class CortlandCastController(MediaPlayerEntity):
             media_prefix = parts[0]
             if media_prefix == "track" and len(parts) == 4 and parts[1] == "playlist":
                 # Playlist track: track:playlist:playlist_name:track_name
-                # For now, treat playlist tracks as if playing the playlist from that point
                 playlist_name = parts[2]
                 track_name = parts[3]
                 _LOGGER.debug("Playlist track request: playlist=%s, track=%s", playlist_name, track_name)
-                # Play the playlist (playlist tracks not implemented individually yet)
-                media_data = {"type": "playlist", "name": playlist_name}
+                # Play the specific track from the playlist
+                media_data = {"type": "track", "playlist": playlist_name, "name": track_name}
             elif media_prefix == "track" and len(parts) == 3:
                 # Album track: track:album_name:track_name
                 album_name = parts[1]
@@ -785,14 +883,25 @@ class CortlandCastController(MediaPlayerEntity):
         return value
 
     async def async_join_players(self, group_members: list[str]) -> None:
-        """Join AirPlay devices to this player (group mode)."""
+        """Join AirPlay devices to this player (group mode) - only allows devices from this controller."""
         try:
-            _LOGGER.info("Join players called with group_members: %s", group_members)
-            # Find devices that match the group_members entity IDs
-            device_ids = []
-            airplay_devices = self.hass.data.get(DOMAIN, {}).get("airplay_devices", {})
+            _LOGGER.info("Join players called with group_members: %s for entry %s", group_members, self._entry.entry_id)
 
-            # Create a map from entity_id to device_id
+            # Validate that all group_members belong to this controller's AirPlay devices
+            entry_data = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {})
+            airplay_devices = entry_data.get("airplay_devices", {})
+
+            # Get all valid entity_ids for this controller's AirPlay devices
+            valid_entity_ids = {entity.entity_id for entity in airplay_devices.values() if entity.entity_id}
+
+            # Check if any requested entity is not from this controller
+            invalid_entities = [eid for eid in group_members if eid not in valid_entity_ids]
+            if invalid_entities:
+                _LOGGER.error("Rejected join request for non-controller entities: %s (entry %s)", invalid_entities, self._entry.entry_id)
+                raise ValueError(f"Cannot join entities that don't belong to this controller: {invalid_entities}")
+
+            # Find devices that match the group_members entity IDs - per entry
+            device_ids = []
             entity_to_device_map = {}
             for device_id, device_entity in airplay_devices.items():
                 if device_entity.entity_id:
@@ -815,6 +924,29 @@ class CortlandCastController(MediaPlayerEntity):
             ) as response:
                 _LOGGER.info("Set active response status: %s", response.status)
                 if response.status == 200:
+                    # Identify devices that are being newly activated (not currently active)
+                    newly_activated_device_ids = []
+                    for device_id, entity in airplay_devices.items():
+                        was_active = entity._is_active
+                        should_be_active = device_id in device_ids
+                        if should_be_active and not was_active:  # Newly activated
+                            newly_activated_device_ids.append(device_id)
+
+                    # Set volume to 20% for newly activated devices
+                    for device_id in newly_activated_device_ids:
+                        try:
+                            _LOGGER.info("Setting volume to 20%% for newly joined device: %s", device_id)
+                            async with self._session.post(
+                                f"{self._base_url}/airplay/set_volume",
+                                json={"device_id": device_id, "volume": 20}
+                            ) as vol_response:
+                                if vol_response.status == 200:
+                                    _LOGGER.debug("Successfully set volume to 20%% for device %s", device_id)
+                                else:
+                                    _LOGGER.warning("Failed to set volume for device %s, status: %s", device_id, vol_response.status)
+                        except Exception as e:
+                            _LOGGER.error("Error setting volume for device %s: %s", device_id, e)
+
                     self._attr_group_members = group_members
                     # Update all device states - active for included, inactive for excluded
                     for device_id, entity in airplay_devices.items():
@@ -830,12 +962,14 @@ class CortlandCastController(MediaPlayerEntity):
                     response_text = await response.text()
                     _LOGGER.error("Failed to update group, status %s: %s", response.status, response_text)
         except Exception as e:
-            _LOGGER.error("Failed to join AirPlay devices: %s", e, exc_info=True)
+            _LOGGER.error("Failed to join AirPlay devices for entry %s: %s", self._entry.entry_id, e, exc_info=True)
+            raise
 
     async def _update_group_members(self) -> None:
         """Update the group_members list based on active devices."""
         try:
-            airplay_devices = self.hass.data.get(DOMAIN, {}).get("airplay_devices", {})
+            entry_data = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {})
+            airplay_devices = entry_data.get("airplay_devices", {})
             active_entity_ids = []
 
             for device in airplay_devices.values():
@@ -844,9 +978,9 @@ class CortlandCastController(MediaPlayerEntity):
 
             self._attr_group_members = active_entity_ids
             self.async_write_ha_state()
-            _LOGGER.debug("Updated group members to: %s", active_entity_ids)
+            _LOGGER.debug("Updated group members to: %s for entry %s", active_entity_ids, self._entry.entry_id)
         except Exception as e:
-            _LOGGER.error("Failed to update group members: %s", e)
+            _LOGGER.error("Failed to update group members for entry %s: %s", self._entry.entry_id, e)
 
     def unjoin_player(self) -> None:
         """Sync wrapper for async_unjoin_player used by Home Assistant."""
@@ -864,7 +998,7 @@ class CortlandCastController(MediaPlayerEntity):
     async def _async_unjoin_player(self) -> None:
         """Unjoin all AirPlay devices from this player."""
         try:
-            _LOGGER.info("Unjoin player called")
+            _LOGGER.info("Unjoin player called for entry %s", self._entry.entry_id)
             # Deactivate all AirPlay devices
             async with self._session.post(
                 f"{self._base_url}/airplay/set_active",
@@ -872,18 +1006,19 @@ class CortlandCastController(MediaPlayerEntity):
             ) as response:
                 _LOGGER.info("Unjoin response status: %s", response.status)
                 if response.status == 200:
-                    # Update all device states
-                    airplay_devices = self.hass.data.get(DOMAIN, {}).get("airplay_devices", {})
+                    # Update all device states - per entry
+                    entry_data = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {})
+                    airplay_devices = entry_data.get("airplay_devices", {})
                     for device in airplay_devices.values():
                         device._is_active = False
                         device.async_write_ha_state()
 
                     self._attr_group_members = []
                     self.async_write_ha_state()
-                    _LOGGER.info("Successfully unjoined all AirPlay devices")
+                    _LOGGER.info("Successfully unjoined all AirPlay devices for entry %s", self._entry.entry_id)
                 else:
                     response_text = await response.text()
                     _LOGGER.error("Unjoin failed, status %s: %s", response.status, response_text)
         except Exception as e:
-            _LOGGER.error("Failed to unjoin AirPlay devices: %s", e, exc_info=True)
+            _LOGGER.error("Failed to unjoin AirPlay devices for entry %s: %s", self._entry.entry_id, e, exc_info=True)
             raise
