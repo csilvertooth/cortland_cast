@@ -190,6 +190,15 @@ class CortlandCastController(MediaPlayerEntity):
             | MediaPlayerEntityFeature.SEEK
             | MediaPlayerEntityFeature.GROUPING
         )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose controller metadata to the frontend."""
+        attrs: dict[str, Any] = {"cortland_cast_role": "controller"}
+        if self._computer_name:
+            attrs["computer_name"] = self._computer_name
+        return attrs
+
     async def async_added_to_hass(self) -> None:
         """Load initial state and start WebSocket."""
         # Fetch computer name for entity naming

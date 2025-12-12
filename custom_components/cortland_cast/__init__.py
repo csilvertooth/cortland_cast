@@ -7,7 +7,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN
+from .const import DOMAIN, CONF_SHOW_PANEL
+from .panel import async_register_panel, async_unregister_panel
 
 PLATFORMS = [Platform.MEDIA_PLAYER, Platform.BUTTON]
 
@@ -58,7 +59,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data.setdefault(DOMAIN, {})
         hass.data[DOMAIN]["_restart_service_registered"] = True
 
+    hass.data.setdefault(DOMAIN, {})
+    hass.data[DOMAIN].setdefault("_panel_entries", set())
+    hass.data[DOMAIN].setdefault("_panel_registered", False)
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    await _async_update_panel_for_entry(hass, entry)
+    entry.async_on_unload(entry.add_update_listener(_async_reload_on_update))
+
     return True
 
 
@@ -67,6 +76,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     platform_unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
     if platform_unloaded:
+        await _async_remove_panel_entry(hass, entry)
+
         # After successful unload, check if this was the last entry
         domain_data = hass.data.get(DOMAIN, {})
         remaining_entries = sum(1 for k in domain_data.keys()
@@ -79,3 +90,43 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 hass.data[DOMAIN].pop("_restart_service_registered", None)
 
     return platform_unloaded
+
+
+async def _async_reload_on_update(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload the config entry when options change."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def _async_update_panel_for_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Register or unregister the Cortland Cast panel for this entry."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    panel_entries: set[str] = domain_data.setdefault("_panel_entries", set())
+    show_panel = entry.options.get(CONF_SHOW_PANEL, True)
+
+    if show_panel:
+        if entry.entry_id not in panel_entries:
+            panel_entries.add(entry.entry_id)
+        if not domain_data.get("_panel_registered"):
+            registered = await async_register_panel(hass)
+            if registered:
+                domain_data["_panel_registered"] = True
+    else:
+        if entry.entry_id in panel_entries:
+            panel_entries.remove(entry.entry_id)
+        if not panel_entries and domain_data.get("_panel_registered"):
+            await async_unregister_panel(hass)
+            domain_data["_panel_registered"] = False
+
+
+async def _async_remove_panel_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove entry_id tracking for the sidebar panel."""
+    domain_data = hass.data.get(DOMAIN, {})
+    if not domain_data:
+        return
+
+    panel_entries: set[str] = domain_data.setdefault("_panel_entries", set())
+    panel_entries.discard(entry.entry_id)
+
+    if not panel_entries and domain_data.get("_panel_registered"):
+        await async_unregister_panel(hass)
+        domain_data["_panel_registered"] = False

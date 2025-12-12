@@ -75,6 +75,14 @@ class CortlandCastRestartButton(ButtonEntity):
         except Exception as e:
             _LOGGER.error(f"Error restarting Apple Music: {e}")
 
+    @property
+    def extra_state_attributes(self):
+        """Identify this entity for the Cortland Cast panel."""
+        return {
+            "cortland_cast_role": "restart_button",
+            "cortland_cast_entry_id": self._entry.entry_id,
+        }
+
 
 class CortlandCastPowerOffButton(ButtonEntity):
     """Cortland Cast Power Off Button."""
@@ -120,6 +128,14 @@ class CortlandCastPowerOffButton(ButtonEntity):
                     _LOGGER.error(f"Failed to power off music: {response.status} - {response_text}")
         except Exception as e:
             _LOGGER.error(f"Error powering off music: {e}")
+
+    @property
+    def extra_state_attributes(self):
+        """Identify this entity for the Cortland Cast panel."""
+        return {
+            "cortland_cast_role": "power_button",
+            "cortland_cast_entry_id": self._entry.entry_id,
+        }
 
 
 class CortlandCastClearCacheButton(ButtonEntity):
@@ -174,3 +190,11 @@ class CortlandCastClearCacheButton(ButtonEntity):
                 
         except Exception as e:
             _LOGGER.error(f"Error clearing image cache: {e}")
+
+    @property
+    def extra_state_attributes(self):
+        """Identify this entity for future Cortland Cast UI features."""
+        return {
+            "cortland_cast_role": "clear_cache_button",
+            "cortland_cast_entry_id": self._entry.entry_id,
+        }

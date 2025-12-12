@@ -92,6 +92,15 @@ class AppleMusicAirPlayDevice(MediaPlayerEntity):
         return self._attr_volume_level
 
     @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose Cortland Cast metadata for discovery."""
+        return {
+            "cortland_cast_role": "airplay",
+            "cortland_cast_device_id": self._device_id,
+            "cortland_cast_entry_id": self._entry.entry_id,
+        }
+
+    @property
     def is_on(self) -> bool:
         """Return True if device is active."""
         return self._is_active
