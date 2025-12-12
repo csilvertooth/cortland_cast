@@ -361,6 +361,19 @@ class CortlandCastController(MediaPlayerEntity):
         self._attr_media_artist = data.get('artist')
         self._attr_media_album_name = data.get('album')
 
+        # ✅ Tell HA this is “music” so UI shows artist/album reliably
+        if self._attr_media_title or self._attr_media_artist or self._attr_media_album_name:
+            self._attr_media_content_type = MediaType.MUSIC
+            # Strongly recommended: stable-ish ID (or use a real track id if you have one)
+            self._attr_media_content_id = (
+                data.get("id")
+                or data.get("persistent_id")
+                or f"{self._attr_media_artist or ''}|{self._attr_media_album_name or ''}|{self._attr_media_title or ''}"
+            )
+        else:
+            self._attr_media_content_type = None
+            self._attr_media_content_id = None
+
         # Update position/duration only when explicitly requested (not during WebSocket realtime updates)
         if include_position:
             if position := data.get('position'):
