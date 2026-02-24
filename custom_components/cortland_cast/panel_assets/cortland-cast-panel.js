@@ -32,14 +32,18 @@ class CortlandCastPanel extends HTMLElement {
         :host {
           display: block;
           height: 100%;
+          width: 100%;
+          min-height: 100%;
           --panel-padding: 24px;
         }
 
         .wrapper {
           box-sizing: border-box;
           padding: var(--panel-padding);
-          max-width: 1200px;
-          margin: 0 auto;
+          max-width: none;
+          width: 100%;
+          min-height: 100%;
+          margin: 0;
           color: var(--primary-text-color);
         }
 
@@ -664,4 +668,6 @@ class CortlandCastPanel extends HTMLElement {
 
 }
 
-customElements.define("cortland-cast-panel", CortlandCastPanel);
+if (!customElements.get("cortland-cast-panel")) {
+  customElements.define("cortland-cast-panel", CortlandCastPanel);
+}

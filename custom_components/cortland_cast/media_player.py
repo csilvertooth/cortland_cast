@@ -194,7 +194,10 @@ class CortlandCastController(MediaPlayerEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Expose controller metadata to the frontend."""
-        attrs: dict[str, Any] = {"cortland_cast_role": "controller"}
+        attrs: dict[str, Any] = {
+            "cortland_cast_role": "controller",
+            "cortland_cast_entry_id": self._entry.entry_id,
+        }
         if self._computer_name:
             attrs["computer_name"] = self._computer_name
         return attrs

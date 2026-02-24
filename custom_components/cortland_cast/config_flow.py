@@ -21,7 +21,7 @@ DATA_SCHEMA = vol.Schema(
 )
 
 
-class AppleMusicConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Cortland Cast Controller."""
 
     VERSION = 2  # bump so we can evolve storage semantics later if needed

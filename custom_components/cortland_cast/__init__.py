@@ -2,27 +2,94 @@
 from __future__ import annotations
 
 import logging
+import os
 
+from homeassistant.components import frontend
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN, CONF_SHOW_PANEL
-from .panel import async_register_panel, async_unregister_panel
+from .panel import (
+    async_register_panel,
+    async_register_dedicated_panel,
+    async_unregister_panel,
+    async_unregister_dedicated_panel,
+)
 
 PLATFORMS = [Platform.MEDIA_PLAYER, Platform.BUTTON]
 
 _LOGGER = logging.getLogger(__name__)
 
 
+async def async_register_static_assets(hass: HomeAssistant) -> bool:
+    """Serve Cortland Cast frontend assets for panels and cards."""
+    panel_dir = hass.config.path("custom_components", DOMAIN, "panel_assets")
+
+    if not os.path.isdir(panel_dir):
+        _LOGGER.error("Cannot serve Cortland Cast assets, missing directory: %s", panel_dir)
+        return False
+
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    if not domain_data.get("_panel_static_served"):
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(f"/{DOMAIN}-panel", panel_dir, cache_headers=False)]
+        )
+        domain_data["_panel_static_served"] = True
+    return True
+
+
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up the Cortland Cast Controller integration."""
+    await async_register_static_assets(hass)
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    if not domain_data.get("_card_resource_registered", False):
+        card_module_urls = [
+            f"/{DOMAIN}-panel/cortland-cast-card.js",
+            f"/{DOMAIN}-panel/cortland-cast-dedicated-panel.js",
+        ]
+        add_module = getattr(frontend, "async_add_extra_module_url", None)
+        for card_module_url in card_module_urls:
+            if add_module:
+                add_module(hass, card_module_url)
+            else:
+                add_module_sync = getattr(frontend, "add_extra_module_url", None)
+                if add_module_sync:
+                    add_module_sync(hass, card_module_url)
+        domain_data["_card_resource_registered"] = True
     return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Cortland Cast Controller from a config entry."""
     _LOGGER.info("Setting up Cortland Cast Controller integration")
+
+    # Serve frontend assets for the Cortland Cast card and panel.
+    await async_register_static_assets(hass)
+
+    # Register the Lovelace card resources once per Home Assistant instance.
+    if not hass.data.get(DOMAIN, {}).get("_card_resource_registered", False):
+        card_module_urls = [
+            f"/{DOMAIN}-panel/cortland-cast-card.js",
+            f"/{DOMAIN}-panel/cortland-cast-dedicated-panel.js",
+        ]
+        add_module = getattr(frontend, "async_add_extra_module_url", None)
+        for card_module_url in card_module_urls:
+            if add_module:
+                add_module(hass, card_module_url)
+            else:
+                add_module_sync = getattr(frontend, "add_extra_module_url", None)
+                if add_module_sync:
+                    add_module_sync(hass, card_module_url)
+                else:
+                    _LOGGER.warning(
+                        "Home Assistant frontend does not support auto-registering module resources; "
+                        "add %s as a Lovelace resource manually.",
+                        card_module_url,
+                    )
+        hass.data.setdefault(DOMAIN, {})
+        hass.data[DOMAIN]["_card_resource_registered"] = True
 
     # Register restart service only once per integration
     if not hass.data.get(DOMAIN, {}).get("_restart_service_registered", False):
@@ -62,6 +129,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN].setdefault("_panel_entries", set())
     hass.data[DOMAIN].setdefault("_panel_registered", False)
+    hass.data[DOMAIN].setdefault("_dedicated_panel_registered", False)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -110,12 +178,19 @@ async def _async_update_panel_for_entry(hass: HomeAssistant, entry: ConfigEntry)
             registered = await async_register_panel(hass)
             if registered:
                 domain_data["_panel_registered"] = True
+        if not domain_data.get("_dedicated_panel_registered"):
+            dedicated_registered = await async_register_dedicated_panel(hass)
+            if dedicated_registered:
+                domain_data["_dedicated_panel_registered"] = True
     else:
         if entry.entry_id in panel_entries:
             panel_entries.remove(entry.entry_id)
         if not panel_entries and domain_data.get("_panel_registered"):
             await async_unregister_panel(hass)
             domain_data["_panel_registered"] = False
+        if not panel_entries and domain_data.get("_dedicated_panel_registered"):
+            await async_unregister_dedicated_panel(hass)
+            domain_data["_dedicated_panel_registered"] = False
 
 
 async def _async_remove_panel_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -130,3 +205,6 @@ async def _async_remove_panel_entry(hass: HomeAssistant, entry: ConfigEntry) -> 
     if not panel_entries and domain_data.get("_panel_registered"):
         await async_unregister_panel(hass)
         domain_data["_panel_registered"] = False
+    if not panel_entries and domain_data.get("_dedicated_panel_registered"):
+        await async_unregister_dedicated_panel(hass)
+        domain_data["_dedicated_panel_registered"] = False
