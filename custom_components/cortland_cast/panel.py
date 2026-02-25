@@ -73,7 +73,9 @@ async def async_register_panel(hass: HomeAssistant) -> bool:
     return True
 
 
-async def async_register_dedicated_panel(hass: HomeAssistant) -> bool:
+async def async_register_dedicated_panel(
+    hass: HomeAssistant, server_url: str = "",
+) -> bool:
     """Register the dedicated Shelly Music panel if the asset exists."""
     panel_dir = hass.config.path("custom_components", DOMAIN, "panel_assets")
     js_path = os.path.join(panel_dir, "cortland-cast-dedicated-panel.js")
@@ -87,6 +89,10 @@ async def async_register_dedicated_panel(hass: HomeAssistant) -> bool:
 
     frontend.async_remove_panel(hass, DEDICATED_FRONTEND_URL_PATH)
 
+    config: dict = {}
+    if server_url:
+        config["server_url"] = server_url
+
     await panel_custom.async_register_panel(
         hass,
         webcomponent_name=DEDICATED_WEB_COMPONENT_NAME,
@@ -95,7 +101,7 @@ async def async_register_dedicated_panel(hass: HomeAssistant) -> bool:
         sidebar_title=DEDICATED_PANEL_TITLE,
         sidebar_icon=DEDICATED_PANEL_ICON,
         require_admin=False,
-        config={},
+        config=config,
     )
     _LOGGER.info("Registered Shelly Music panel at /%s", DEDICATED_FRONTEND_URL_PATH)
     return True

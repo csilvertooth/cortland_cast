@@ -27,7 +27,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN, CONF_DEBUG_LOGGING
 
 _LOGGER = logging.getLogger(__name__)
-_LOGGER.error("LOADED cortland_cast/media_player.py VERSION 0.9.0")
+_LOGGER.debug("LOADED cortland_cast/media_player.py VERSION 0.9.0")
 
 # Note: Playlist and Artist artwork uses default icons when no artwork found.
 # Server returns blank PNG placeholders. Future versions will support custom artwork.
@@ -457,6 +457,14 @@ class CortlandCastController(MediaPlayerEntity):
                         can_play=False,
                         can_expand=True,
                     ),
+                    BrowseMedia(
+                        title="Apple Music",
+                        media_class=MediaClass.DIRECTORY,
+                        media_content_id="catalog",
+                        media_content_type=MediaType.MUSIC,
+                        can_play=False,
+                        can_expand=True,
+                    ),
                 ],
             )
 
@@ -789,6 +797,349 @@ class CortlandCastController(MediaPlayerEntity):
                 children=children,
             )
 
+        # Apple Music Catalog - top level menu
+        if media_content_id == "catalog":
+            return BrowseMedia(
+                title="Apple Music",
+                media_class=MediaClass.DIRECTORY,
+                media_content_id="catalog",
+                media_content_type=MediaType.MUSIC,
+                can_play=False,
+                can_expand=True,
+                children=[
+                    BrowseMedia(
+                        title="Search Catalog",
+                        media_class=MediaClass.DIRECTORY,
+                        media_content_id="catalog:search",
+                        media_content_type=MediaType.MUSIC,
+                        can_play=False,
+                        can_expand=True,
+                    ),
+                    BrowseMedia(
+                        title="Top Songs",
+                        media_class=MediaClass.DIRECTORY,
+                        media_content_id="catalog:charts:songs",
+                        media_content_type=MediaType.MUSIC,
+                        can_play=False,
+                        can_expand=True,
+                    ),
+                    BrowseMedia(
+                        title="Top Albums",
+                        media_class=MediaClass.DIRECTORY,
+                        media_content_id="catalog:charts:albums",
+                        media_content_type=MediaType.MUSIC,
+                        can_play=False,
+                        can_expand=True,
+                    ),
+                    BrowseMedia(
+                        title="Top Playlists",
+                        media_class=MediaClass.DIRECTORY,
+                        media_content_id="catalog:charts:playlists",
+                        media_content_type=MediaType.MUSIC,
+                        can_play=False,
+                        can_expand=True,
+                    ),
+                    BrowseMedia(
+                        title="For You",
+                        media_class=MediaClass.DIRECTORY,
+                        media_content_id="catalog:recommendations",
+                        media_content_type=MediaType.MUSIC,
+                        can_play=False,
+                        can_expand=True,
+                    ),
+                ],
+            )
+
+        # Apple Music Catalog - Charts
+        if media_content_id and media_content_id.startswith("catalog:charts:"):
+            chart_type = media_content_id.split(":")[-1]  # songs, albums, or playlists
+            children = []
+            try:
+                async with self._session.get(
+                    f"{self._base_url}/catalog/charts",
+                    timeout=ClientTimeout(total=30),
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        if chart_type == "songs":
+                            for item in data.get("songs", []):
+                                children.append(BrowseMedia(
+                                    title=f"{item['title']} - {item['artist']}",
+                                    media_class=MediaClass.TRACK,
+                                    media_content_id=f"catalog_song:{item['id']}",
+                                    media_content_type=MediaType.MUSIC,
+                                    can_play=True,
+                                    can_expand=False,
+                                    thumbnail=item.get("artwork_url"),
+                                ))
+                        elif chart_type == "albums":
+                            for item in data.get("albums", []):
+                                children.append(BrowseMedia(
+                                    title=f"{item['title']} - {item['artist']}",
+                                    media_class=MediaClass.ALBUM,
+                                    media_content_id=f"catalog_album:{item['id']}",
+                                    media_content_type=MediaType.ALBUM,
+                                    can_play=True,
+                                    can_expand=True,
+                                    thumbnail=item.get("artwork_url"),
+                                ))
+                        elif chart_type == "playlists":
+                            for item in data.get("playlists", []):
+                                children.append(BrowseMedia(
+                                    title=item["name"],
+                                    media_class=MediaClass.PLAYLIST,
+                                    media_content_id=f"catalog_playlist:{item['id']}",
+                                    media_content_type=MediaType.PLAYLIST,
+                                    can_play=True,
+                                    can_expand=True,
+                                    thumbnail=item.get("artwork_url"),
+                                ))
+            except Exception as e:
+                _LOGGER.warning("Catalog charts fetch failed: %s", e)
+
+            title_map = {"songs": "Top Songs", "albums": "Top Albums", "playlists": "Top Playlists"}
+            return BrowseMedia(
+                title=title_map.get(chart_type, "Charts"),
+                media_class=MediaClass.DIRECTORY,
+                media_content_id=media_content_id,
+                media_content_type=MediaType.MUSIC,
+                can_play=False,
+                can_expand=True,
+                children=children,
+            )
+
+        # Apple Music Catalog - Recommendations
+        if media_content_id == "catalog:recommendations":
+            children = []
+            try:
+                async with self._session.get(
+                    f"{self._base_url}/catalog/recommendations",
+                    timeout=ClientTimeout(total=30),
+                ) as resp:
+                    if resp.status == 200:
+                        groups = await resp.json()
+                        for group in (groups or []):
+                            for item in group.get("albums", []):
+                                children.append(BrowseMedia(
+                                    title=f"{item['title']} - {item['artist']}",
+                                    media_class=MediaClass.ALBUM,
+                                    media_content_id=f"catalog_album:{item['id']}",
+                                    media_content_type=MediaType.ALBUM,
+                                    can_play=True,
+                                    can_expand=True,
+                                    thumbnail=item.get("artwork_url"),
+                                ))
+                            for item in group.get("playlists", []):
+                                children.append(BrowseMedia(
+                                    title=item["name"],
+                                    media_class=MediaClass.PLAYLIST,
+                                    media_content_id=f"catalog_playlist:{item['id']}",
+                                    media_content_type=MediaType.PLAYLIST,
+                                    can_play=True,
+                                    can_expand=True,
+                                    thumbnail=item.get("artwork_url"),
+                                ))
+            except Exception as e:
+                _LOGGER.warning("Catalog recommendations fetch failed: %s", e)
+
+            return BrowseMedia(
+                title="For You",
+                media_class=MediaClass.DIRECTORY,
+                media_content_id=media_content_id,
+                media_content_type=MediaType.MUSIC,
+                can_play=False,
+                can_expand=True,
+                children=children,
+            )
+
+        # Apple Music Catalog - Search (using query from media_content_id)
+        if media_content_id and media_content_id.startswith("catalog:search:"):
+            import urllib.parse
+            query = media_content_id.split(":", 2)[2]
+            children = []
+            try:
+                async with self._session.get(
+                    f"{self._base_url}/catalog/search",
+                    params={"q": query, "limit": "25"},
+                    timeout=ClientTimeout(total=30),
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        for item in data.get("songs", []):
+                            children.append(BrowseMedia(
+                                title=f"{item['title']} - {item['artist']}",
+                                media_class=MediaClass.TRACK,
+                                media_content_id=f"catalog_song:{item['id']}",
+                                media_content_type=MediaType.MUSIC,
+                                can_play=True,
+                                can_expand=False,
+                                thumbnail=item.get("artwork_url"),
+                            ))
+                        for item in data.get("albums", []):
+                            children.append(BrowseMedia(
+                                title=f"{item['title']} - {item['artist']}",
+                                media_class=MediaClass.ALBUM,
+                                media_content_id=f"catalog_album:{item['id']}",
+                                media_content_type=MediaType.ALBUM,
+                                can_play=True,
+                                can_expand=True,
+                                thumbnail=item.get("artwork_url"),
+                            ))
+                        for item in data.get("artists", []):
+                            children.append(BrowseMedia(
+                                title=item["name"],
+                                media_class=MediaClass.ARTIST,
+                                media_content_id=f"catalog_artist:{item['id']}",
+                                media_content_type=MediaType.ARTIST,
+                                can_play=False,
+                                can_expand=True,
+                                thumbnail=item.get("artwork_url"),
+                            ))
+                        for item in data.get("playlists", []):
+                            children.append(BrowseMedia(
+                                title=item["name"],
+                                media_class=MediaClass.PLAYLIST,
+                                media_content_id=f"catalog_playlist:{item['id']}",
+                                media_content_type=MediaType.PLAYLIST,
+                                can_play=True,
+                                can_expand=True,
+                                thumbnail=item.get("artwork_url"),
+                            ))
+            except Exception as e:
+                _LOGGER.warning("Catalog search failed: %s", e)
+
+            return BrowseMedia(
+                title=f"Search: {query}",
+                media_class=MediaClass.DIRECTORY,
+                media_content_id=media_content_id,
+                media_content_type=MediaType.MUSIC,
+                can_play=False,
+                can_expand=True,
+                children=children,
+            )
+
+        # Apple Music Catalog - Album detail
+        if media_content_id and media_content_id.startswith("catalog_album:"):
+            album_id = media_content_id.split(":", 1)[1]
+            children = []
+            album_title = "Album"
+            try:
+                async with self._session.get(
+                    f"{self._base_url}/catalog/album/{album_id}",
+                    timeout=ClientTimeout(total=30),
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        album_title = data.get("title", "Album")
+                        for track in data.get("tracks", []):
+                            track_num = track.get("track_number", "")
+                            prefix = f"{track_num}. " if track_num else ""
+                            children.append(BrowseMedia(
+                                title=f"{prefix}{track['title']}",
+                                media_class=MediaClass.TRACK,
+                                media_content_id=f"catalog_song:{track['id']}",
+                                media_content_type=MediaType.MUSIC,
+                                can_play=True,
+                                can_expand=False,
+                                thumbnail=track.get("artwork_url"),
+                            ))
+            except Exception as e:
+                _LOGGER.warning("Catalog album detail fetch failed: %s", e)
+
+            return BrowseMedia(
+                title=album_title,
+                media_class=MediaClass.ALBUM,
+                media_content_id=media_content_id,
+                media_content_type=MediaType.ALBUM,
+                can_play=True,
+                can_expand=True,
+                children=children,
+            )
+
+        # Apple Music Catalog - Playlist detail
+        if media_content_id and media_content_id.startswith("catalog_playlist:"):
+            playlist_id = media_content_id.split(":", 1)[1]
+            children = []
+            playlist_name = "Playlist"
+            try:
+                async with self._session.get(
+                    f"{self._base_url}/catalog/playlist/{playlist_id}",
+                    timeout=ClientTimeout(total=30),
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        playlist_name = data.get("name", "Playlist")
+                        for track in data.get("tracks", []):
+                            children.append(BrowseMedia(
+                                title=f"{track['title']} - {track['artist']}",
+                                media_class=MediaClass.TRACK,
+                                media_content_id=f"catalog_song:{track['id']}",
+                                media_content_type=MediaType.MUSIC,
+                                can_play=True,
+                                can_expand=False,
+                                thumbnail=track.get("artwork_url"),
+                            ))
+            except Exception as e:
+                _LOGGER.warning("Catalog playlist detail fetch failed: %s", e)
+
+            return BrowseMedia(
+                title=playlist_name,
+                media_class=MediaClass.PLAYLIST,
+                media_content_id=media_content_id,
+                media_content_type=MediaType.PLAYLIST,
+                can_play=True,
+                can_expand=True,
+                children=children,
+            )
+
+        # Apple Music Catalog - Artist detail
+        if media_content_id and media_content_id.startswith("catalog_artist:"):
+            artist_id = media_content_id.split(":", 1)[1]
+            children = []
+            artist_name = "Artist"
+            try:
+                async with self._session.get(
+                    f"{self._base_url}/catalog/artist/{artist_id}",
+                    timeout=ClientTimeout(total=30),
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        artist_name = data.get("name", "Artist")
+                        # Add top songs
+                        for track in data.get("top_songs", []):
+                            children.append(BrowseMedia(
+                                title=f"{track['title']}",
+                                media_class=MediaClass.TRACK,
+                                media_content_id=f"catalog_song:{track['id']}",
+                                media_content_type=MediaType.MUSIC,
+                                can_play=True,
+                                can_expand=False,
+                                thumbnail=track.get("artwork_url"),
+                            ))
+                        # Add albums
+                        for album in data.get("albums", []):
+                            children.append(BrowseMedia(
+                                title=album["title"],
+                                media_class=MediaClass.ALBUM,
+                                media_content_id=f"catalog_album:{album['id']}",
+                                media_content_type=MediaType.ALBUM,
+                                can_play=True,
+                                can_expand=True,
+                                thumbnail=album.get("artwork_url"),
+                            ))
+            except Exception as e:
+                _LOGGER.warning("Catalog artist detail fetch failed: %s", e)
+
+            return BrowseMedia(
+                title=artist_name,
+                media_class=MediaClass.ARTIST,
+                media_content_id=media_content_id,
+                media_content_type=MediaType.ARTIST,
+                can_play=False,
+                can_expand=True,
+                children=children,
+            )
+
         # Fallback
         _LOGGER.debug("Unhandled browse: %s", media_content_id)
         return BrowseMedia(
@@ -803,6 +1154,54 @@ class CortlandCastController(MediaPlayerEntity):
     async def async_play_media(self, media_type: str, media_id: str, **kwargs) -> None:
         """Play media from browse."""
         _LOGGER.debug("async_play_media called: media_id=%s, media_type=%s", media_id, media_type)
+
+        # Handle Apple Music catalog content
+        if media_id.startswith("catalog_song:"):
+            store_id = media_id.split(":", 1)[1]
+            _LOGGER.debug("Catalog song request: store_id=%s", store_id)
+            media_data = {"type": "catalog_song", "store_id": store_id}
+            try:
+                async with self._session.post(
+                    f"{self._base_url}/play", json=media_data
+                ) as response:
+                    if response.status == 200:
+                        self._state = MediaPlayerState.PLAYING
+                        self.async_write_ha_state()
+            except Exception as e:
+                _LOGGER.debug("Catalog song play failed: %s", e)
+            return
+
+        if media_id.startswith("catalog_album:"):
+            store_id = media_id.split(":", 1)[1]
+            _LOGGER.debug("Catalog album request: store_id=%s", store_id)
+            media_data = {"type": "catalog_album", "store_id": store_id}
+            try:
+                async with self._session.post(
+                    f"{self._base_url}/play", json=media_data
+                ) as response:
+                    if response.status == 200:
+                        self._state = MediaPlayerState.PLAYING
+                        self.async_write_ha_state()
+            except Exception as e:
+                _LOGGER.debug("Catalog album play failed: %s", e)
+            return
+
+        if media_id.startswith("catalog_playlist:"):
+            store_id = media_id.split(":", 1)[1]
+            _LOGGER.debug("Catalog playlist request: store_id=%s", store_id)
+            media_data = {"type": "catalog_playlist", "store_id": store_id}
+            try:
+                async with self._session.post(
+                    f"{self._base_url}/play", json=media_data
+                ) as response:
+                    if response.status == 200:
+                        self._state = MediaPlayerState.PLAYING
+                        self.async_write_ha_state()
+            except Exception as e:
+                _LOGGER.debug("Catalog playlist play failed: %s", e)
+            return
+
+        # Handle library content
         if ":" in media_id:
             parts = media_id.split(":", 4)  # Allow up to 4 parts for track:playlist:name:track or track:album:track
             _LOGGER.debug("Split media_id: parts=%s", parts)

@@ -26,17 +26,6 @@ class CortlandCastDedicatedPanel extends HTMLElement {
             "media_player.example_speaker_6",
           ],
         },
-        {
-          id: "music_assistant",
-          label: "Music Assistant",
-          browse_entity: "media_player.music_assistant",
-          entities: [
-            "media_player.example_speaker_4",
-            "media_player.example_speaker_5",
-            "media_player.example_speaker_6",
-            "media_player.example_speaker_7",
-          ],
-        },
       ],
       playlists: [
         { name: "Favorite Songs", icon: "mdi:heart-multiple", id: "playlist:Favorite Songs" },
@@ -53,10 +42,17 @@ class CortlandCastDedicatedPanel extends HTMLElement {
     this._browseSourceId = null;
     this._currentControllerEntityId = null;
     this._lastArtworkUrl = "";
-    this._maPlayers = null;
-    this._maPlayersLastFetch = 0;
-    this._maPlayersFetchPromise = null;
     this._resizeObserver = null;
+    // Apple Music catalog modal state
+    this._amActiveTab = "charts";
+    this._amSearchQuery = "";
+    this._amSearchDebounceTimer = null;
+    this._amChartsData = null;
+    this._amRecommendationsData = null;
+    this._amSearchData = null;
+    this._amDetailView = null;
+    this._amLoading = false;
+    this._panelServerUrl = "";
   }
 
   setConfig(config) {
@@ -67,6 +63,7 @@ class CortlandCastDedicatedPanel extends HTMLElement {
       ...this._config,
       ...config,
     };
+    this._config.server_url = config.server_url;
     this._sources =
       Array.isArray(this._config.sources) && this._config.sources.length
         ? this._config.sources
@@ -663,6 +660,480 @@ class CortlandCastDedicatedPanel extends HTMLElement {
         .hidden {
           display: none !important;
         }
+
+        /* ── Apple Music Modal ── */
+        .am-modal .modal {
+          width: min(920px, 92vw);
+          max-height: 88vh;
+          padding: 0;
+          display: flex;
+          flex-direction: column;
+          overflow: hidden;
+        }
+
+        .am-header {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          padding: 18px 20px 0;
+          flex-shrink: 0;
+        }
+
+        .am-header-title {
+          font-size: 22px;
+          font-weight: 800;
+          margin: 0;
+          white-space: nowrap;
+        }
+
+        .am-search-input {
+          flex: 1;
+          background: rgba(255,255,255,0.06);
+          border: 1px solid rgba(255,255,255,0.1);
+          border-radius: 10px;
+          padding: 9px 14px;
+          color: var(--primary-text-color);
+          font-size: 14px;
+          font-family: inherit;
+          outline: none;
+          transition: border-color 0.2s;
+        }
+
+        .am-search-input:focus {
+          border-color: var(--cc-modal-action);
+        }
+
+        .am-search-input::placeholder {
+          color: var(--secondary-text-color);
+          opacity: 0.7;
+        }
+
+        .am-close-btn {
+          background: none;
+          border: none;
+          color: var(--secondary-text-color);
+          font-size: 18px;
+          cursor: pointer;
+          padding: 6px 8px;
+          border-radius: 8px;
+          transition: background 0.15s;
+          line-height: 1;
+        }
+
+        .am-close-btn:hover {
+          background: rgba(255,255,255,0.08);
+        }
+
+        .am-tabs {
+          display: flex;
+          gap: 6px;
+          padding: 14px 20px 0;
+          flex-shrink: 0;
+        }
+
+        .am-tab {
+          padding: 7px 18px;
+          border-radius: 20px;
+          border: none;
+          background: rgba(255,255,255,0.06);
+          color: var(--secondary-text-color);
+          font-size: 13px;
+          font-weight: 600;
+          cursor: pointer;
+          transition: all 0.2s;
+          font-family: inherit;
+        }
+
+        .am-tab.active {
+          background: var(--cc-modal-action);
+          color: #fff;
+        }
+
+        .am-tab:hover:not(.active) {
+          background: rgba(255,255,255,0.1);
+        }
+
+        .am-divider {
+          height: 1px;
+          background: rgba(255,255,255,0.06);
+          margin: 12px 20px 0;
+          flex-shrink: 0;
+        }
+
+        .am-content {
+          flex: 1;
+          overflow-y: auto;
+          padding: 16px 20px 24px;
+          scroll-behavior: smooth;
+        }
+
+        .am-section-title {
+          font-size: 15px;
+          font-weight: 700;
+          margin: 0 0 10px;
+          color: var(--primary-text-color);
+        }
+
+        .am-section-title:not(:first-child) {
+          margin-top: 28px;
+        }
+
+        /* Song list rows */
+        .am-song-list {
+          display: flex;
+          flex-direction: column;
+          gap: 1px;
+        }
+
+        .am-song-row {
+          display: grid;
+          grid-template-columns: 48px 1fr auto;
+          gap: 12px;
+          align-items: center;
+          padding: 6px 8px;
+          border-radius: 10px;
+          cursor: pointer;
+          transition: background 0.12s;
+          border: none;
+          background: none;
+          color: var(--primary-text-color);
+          text-align: left;
+          width: 100%;
+          font-family: inherit;
+        }
+
+        .am-song-row:hover {
+          background: rgba(255,255,255,0.06);
+        }
+
+        .am-song-art {
+          width: 48px;
+          height: 48px;
+          border-radius: 6px;
+          object-fit: cover;
+          background: rgba(255,255,255,0.04);
+          flex-shrink: 0;
+        }
+
+        .am-song-info {
+          display: flex;
+          flex-direction: column;
+          gap: 1px;
+          min-width: 0;
+        }
+
+        .am-song-title {
+          font-size: 14px;
+          font-weight: 600;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .am-song-artist {
+          font-size: 12px;
+          color: var(--secondary-text-color);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .am-song-album {
+          font-size: 11px;
+          color: var(--disabled-text-color, rgba(255,255,255,0.3));
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .am-song-duration {
+          font-size: 12px;
+          color: var(--secondary-text-color);
+          font-variant-numeric: tabular-nums;
+          white-space: nowrap;
+          padding-right: 4px;
+        }
+
+        /* Card grid (albums, playlists, artists) */
+        .am-card-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+          gap: 16px;
+        }
+
+        .am-card {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          cursor: pointer;
+          border: none;
+          background: none;
+          color: var(--primary-text-color);
+          text-align: left;
+          padding: 0;
+          font-family: inherit;
+          transition: transform 0.15s;
+        }
+
+        .am-card:hover {
+          transform: translateY(-3px);
+        }
+
+        .am-card-art {
+          width: 100%;
+          aspect-ratio: 1;
+          border-radius: 10px;
+          object-fit: cover;
+          background: rgba(255,255,255,0.04);
+        }
+
+        .am-card-art.circular {
+          border-radius: 50%;
+        }
+
+        .am-card-title {
+          font-size: 13px;
+          font-weight: 600;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          padding: 0 2px;
+          line-height: 1.3;
+        }
+
+        .am-card-subtitle {
+          font-size: 11px;
+          color: var(--secondary-text-color);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          padding: 0 2px;
+          margin-top: -4px;
+        }
+
+        .am-card-badge {
+          font-size: 10px;
+          color: var(--disabled-text-color, rgba(255,255,255,0.35));
+          padding: 0 2px;
+          margin-top: -4px;
+        }
+
+        /* Detail view */
+        .am-detail-back {
+          background: none;
+          border: none;
+          color: var(--cc-modal-action);
+          font-size: 13px;
+          font-weight: 600;
+          cursor: pointer;
+          padding: 0 0 14px;
+          font-family: inherit;
+        }
+
+        .am-detail-header {
+          display: flex;
+          gap: 20px;
+          align-items: flex-start;
+          margin-bottom: 24px;
+        }
+
+        .am-detail-art {
+          width: 180px;
+          height: 180px;
+          border-radius: 12px;
+          object-fit: cover;
+          flex-shrink: 0;
+          background: rgba(255,255,255,0.04);
+        }
+
+        .am-detail-art.circular {
+          border-radius: 50%;
+        }
+
+        .am-detail-meta {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+          min-width: 0;
+          padding-top: 8px;
+        }
+
+        .am-detail-title {
+          font-size: 22px;
+          font-weight: 800;
+          margin: 0;
+          line-height: 1.2;
+        }
+
+        .am-detail-subtitle {
+          font-size: 14px;
+          color: var(--secondary-text-color);
+          margin: 0;
+        }
+
+        .am-detail-desc {
+          font-size: 12px;
+          color: var(--secondary-text-color);
+          margin: 4px 0 0;
+          display: -webkit-box;
+          -webkit-line-clamp: 3;
+          -webkit-box-orient: vertical;
+          overflow: hidden;
+          line-height: 1.4;
+        }
+
+        .am-detail-play-all {
+          margin-top: 14px;
+          padding: 9px 22px;
+          border-radius: 20px;
+          border: none;
+          background: var(--cc-modal-action);
+          color: #fff;
+          font-size: 13px;
+          font-weight: 700;
+          cursor: pointer;
+          align-self: flex-start;
+          font-family: inherit;
+          transition: opacity 0.15s;
+        }
+
+        .am-detail-play-all:hover {
+          opacity: 0.85;
+        }
+
+        /* Loading spinner */
+        .am-spinner {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 48px;
+        }
+
+        .am-spinner::after {
+          content: "";
+          width: 28px;
+          height: 28px;
+          border: 3px solid rgba(255,255,255,0.08);
+          border-top-color: var(--cc-modal-action);
+          border-radius: 50%;
+          animation: am-spin 0.7s linear infinite;
+        }
+
+        @keyframes am-spin {
+          to { transform: rotate(360deg); }
+        }
+
+        .am-empty {
+          text-align: center;
+          padding: 32px 16px;
+          color: var(--secondary-text-color);
+          font-size: 14px;
+        }
+
+        /* ── Enhanced Library Browse Modal ── */
+        .browse-modal .modal {
+          width: min(820px, 92vw);
+        }
+
+        .browse-grid-enhanced {
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+          gap: 12px;
+        }
+
+        .browse-item-enhanced {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          padding: 8px;
+          border-radius: 12px;
+          border: none;
+          background: var(--cc-surface-strong);
+          color: var(--primary-text-color);
+          cursor: pointer;
+          transition: transform 0.15s;
+          text-align: left;
+          overflow: hidden;
+          font-family: inherit;
+        }
+
+        .browse-item-enhanced:hover {
+          transform: translateY(-2px);
+        }
+
+        .browse-item-thumb {
+          width: 100%;
+          aspect-ratio: 1;
+          border-radius: 8px;
+          object-fit: cover;
+          background: rgba(255,255,255,0.04);
+        }
+
+        .browse-item-icon-wrap {
+          width: 100%;
+          aspect-ratio: 1;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: rgba(255,255,255,0.03);
+          border-radius: 8px;
+        }
+
+        .browse-item-icon-wrap ha-icon {
+          --mdc-icon-size: 36px;
+          opacity: 0.4;
+        }
+
+        .browse-item-label {
+          font-size: 12px;
+          font-weight: 600;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          padding: 0 2px;
+        }
+
+        /* ── Enhanced Playlist Modal ── */
+        .playlist-modal .modal {
+          width: min(620px, 90vw);
+        }
+
+        .playlist-grid-enhanced {
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+          gap: 14px;
+        }
+
+        .playlist-card {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 10px;
+          padding: 22px 16px;
+          border-radius: 14px;
+          border: none;
+          background: var(--cc-surface-strong);
+          color: var(--primary-text-color);
+          cursor: pointer;
+          transition: transform 0.15s, background 0.15s;
+          text-align: center;
+          font-family: inherit;
+        }
+
+        .playlist-card:hover {
+          transform: translateY(-2px);
+          background: rgba(255,255,255,0.08);
+        }
+
+        .playlist-card ha-icon {
+          --mdc-icon-size: 32px;
+          color: var(--cc-modal-action);
+        }
+
+        .playlist-card-name {
+          font-size: 14px;
+          font-weight: 700;
+        }
       </style>
       <div class="panel-wrapper">
         <div class="panel-card">
@@ -676,6 +1147,7 @@ class CortlandCastDedicatedPanel extends HTMLElement {
           <div class="player-grid">
             <div class="left-panel">
               <button class="control-button aux-button" id="browse-button">Library</button>
+              <button class="control-button aux-button" id="apple-music-button">Apple Music</button>
               <button class="control-button aux-button" id="playlist-button">Playlists</button>
               <button class="control-button aux-button" id="power-off-button">Power Off</button>
               <button class="control-button aux-button" id="restart-button">Restart</button>
@@ -729,28 +1201,41 @@ class CortlandCastDedicatedPanel extends HTMLElement {
           <div class="volume-list" id="source-modal-list"></div>
         </div>
       </div>
-      <div class="modal-backdrop hidden" id="playlist-modal">
+      <div class="modal-backdrop playlist-modal hidden" id="playlist-modal">
         <div class="modal">
           <div class="modal-header">
-            <h3 class="modal-title">Playlist Selector</h3>
-            <button class="modal-close" id="playlist-modal-close">x</button>
+            <h3 class="modal-title">Playlists</h3>
+            <button class="modal-close" id="playlist-modal-close">&#x2715;</button>
           </div>
-          <div class="playlist-modal-grid" id="playlist-modal-grid"></div>
+          <div class="playlist-grid-enhanced" id="playlist-modal-grid"></div>
         </div>
       </div>
-      <div class="modal-backdrop hidden" id="browse-modal">
+      <div class="modal-backdrop browse-modal hidden" id="browse-modal">
         <div class="modal">
           <div class="modal-header">
             <h3 class="modal-title" id="browse-title">Library</h3>
             <div class="modal-actions">
               <button class="control-button" id="browse-back">Back</button>
-              <button class="modal-close" id="browse-modal-close">x</button>
+              <button class="modal-close" id="browse-modal-close">&#x2715;</button>
             </div>
           </div>
           <div class="browse-search">
             <ha-textfield id="browse-search" placeholder="Search"></ha-textfield>
           </div>
-          <div class="browse-grid" id="browse-grid"></div>
+          <div class="browse-grid-enhanced" id="browse-grid"></div>
+        </div>
+      </div>
+      <div class="modal-backdrop am-modal hidden" id="am-modal">
+        <div class="modal">
+          <div class="am-header">
+            <h2 class="am-header-title">Apple Music</h2>
+            <input type="text" class="am-search-input" id="am-search"
+                   placeholder="Search Apple Music..." autocomplete="off" />
+            <button class="am-close-btn" id="am-close">&#x2715;</button>
+          </div>
+          <div class="am-tabs" id="am-tabs"></div>
+          <div class="am-divider"></div>
+          <div class="am-content" id="am-content"></div>
         </div>
       </div>
     `;
@@ -772,6 +1257,7 @@ class CortlandCastDedicatedPanel extends HTMLElement {
     this._muteButton = this.shadowRoot.querySelector("#mute-button");
     this._volumeSteps = this.shadowRoot.querySelector("#volume-steps");
     this._browseButton = this.shadowRoot.querySelector("#browse-button");
+    this._appleMusicButton = this.shadowRoot.querySelector("#apple-music-button");
     this._playlistButton = this.shadowRoot.querySelector("#playlist-button");
     this._powerOffButton = this.shadowRoot.querySelector("#power-off-button");
     this._restartButton = this.shadowRoot.querySelector("#restart-button");
@@ -788,11 +1274,17 @@ class CortlandCastDedicatedPanel extends HTMLElement {
     this._browseTitle = this.shadowRoot.querySelector("#browse-title");
     this._browseSearch = this.shadowRoot.querySelector("#browse-search");
     this._browseGrid = this.shadowRoot.querySelector("#browse-grid");
+    this._amModal = this.shadowRoot.querySelector("#am-modal");
+    this._amSearchInput = this.shadowRoot.querySelector("#am-search");
+    this._amCloseBtn = this.shadowRoot.querySelector("#am-close");
+    this._amTabs = this.shadowRoot.querySelector("#am-tabs");
+    this._amContent = this.shadowRoot.querySelector("#am-content");
 
     this._buildVolumeSteps();
 
     this._sourceButton?.addEventListener("click", () => this._openSourceModal());
     this._browseButton?.addEventListener("click", () => this._openBrowseMedia());
+    this._appleMusicButton?.addEventListener("click", () => this._openAppleMusicModal());
     this._playlistButton?.addEventListener("click", () => this._openPlaylists());
     this._powerOffButton?.addEventListener("click", () => this._powerOffActive());
     this._restartButton?.addEventListener("click", () => this._confirmRestart());
@@ -828,6 +1320,19 @@ class CortlandCastDedicatedPanel extends HTMLElement {
       if (event.target === this._browseModal) {
         this._closeBrowseMedia();
       }
+    });
+    this._amCloseBtn?.addEventListener("click", () => this._closeAppleMusicModal());
+    this._amModal?.addEventListener("click", (event) => {
+      if (event.target === this._amModal) this._closeAppleMusicModal();
+    });
+    this._amTabs?.addEventListener("click", (event) => {
+      const tab = event.target.closest(".am-tab");
+      if (tab) this._amSetActiveTab(tab.dataset.tab);
+    });
+    this._amSearchInput?.addEventListener("input", (event) => {
+      clearTimeout(this._amSearchDebounceTimer);
+      const query = (event.target.value || "").trim();
+      this._amSearchDebounceTimer = setTimeout(() => this._amHandleSearch(query), 300);
     });
   }
 
@@ -909,25 +1414,6 @@ class CortlandCastDedicatedPanel extends HTMLElement {
     return this._getActiveSource();
   }
 
-  _isMusicAssistantSourceId(sourceId) {
-    return sourceId === "music_assistant";
-  }
-
-  _getBrowseCategoryKey(item) {
-    const type = (item?.media_class || item?.media_content_type || "").toString().toLowerCase();
-    const title = (item?.title || "").toString().toLowerCase();
-    if (type.includes("album") || title.includes("album")) {
-      return "albums";
-    }
-    if (type.includes("artist") || title.includes("artist")) {
-      return "artists";
-    }
-    if (type.includes("playlist") || title.includes("playlist")) {
-      return "playlists";
-    }
-    return null;
-  }
-
   _getBrowseItemId(item) {
     if (!item) {
       return null;
@@ -975,160 +1461,6 @@ class CortlandCastDedicatedPanel extends HTMLElement {
     return candidates.filter((value) => value !== "directory");
   }
 
-  async _fetchMusicAssistantPlayers(force = false) {
-    if (!this._hass) {
-      return [];
-    }
-    const now = Date.now();
-    if (!force && this._maPlayers && now - this._maPlayersLastFetch < 30000) {
-      return this._maPlayers;
-    }
-    if (this._maPlayersFetchPromise) {
-      return this._maPlayersFetchPromise;
-    }
-    const tryCall = async (type) => {
-      try {
-        return await this._hass.callWS({ type });
-      } catch (err) {
-        return null;
-      }
-    };
-    this._maPlayersFetchPromise = (async () => {
-      let response =
-        (await tryCall("music_assistant/get_players")) ||
-        (await tryCall("music_assistant/players")) ||
-        (await tryCall("mass/get_players"));
-      let players = [];
-      if (Array.isArray(response)) {
-        players = response;
-      } else if (Array.isArray(response?.players)) {
-        players = response.players;
-      } else if (Array.isArray(response?.result)) {
-        players = response.result;
-      }
-      this._maPlayers = players;
-      this._maPlayersLastFetch = Date.now();
-      this._maPlayersFetchPromise = null;
-      return players;
-    })();
-    return this._maPlayersFetchPromise;
-  }
-
-  _isAirplayPlayer(player) {
-    const haystack = [
-      player?.provider,
-      player?.provider_id,
-      player?.provider_type,
-      player?.player_id,
-      player?.id,
-      player?.name,
-      player?.type,
-    ]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase();
-    return haystack.includes("airplay") || haystack.includes("raop");
-  }
-
-  _looksLikeMusicAssistantEntity(state) {
-    const attrs = state?.attributes || {};
-    return Boolean(
-      attrs.mass_player_id ||
-        attrs.music_assistant_player_id ||
-        attrs.music_assistant_id ||
-        attrs.ma_player_id ||
-        attrs.ma_player ||
-        attrs.ma_id,
-    );
-  }
-
-  _resolveMusicAssistantEntityId(player) {
-    const direct =
-      player?.entity_id ||
-      player?.entityId ||
-      player?.ha_entity_id ||
-      player?.ha_entity ||
-      player?.entity ||
-      null;
-    if (direct && direct.startsWith("media_player.")) {
-      return direct;
-    }
-    if (!this._hass) {
-      return null;
-    }
-    const playerId = player?.player_id || player?.playerId || player?.id || null;
-    const playerName = (player?.name || "").toString().trim().toLowerCase();
-    if (!playerId) {
-      if (!playerName) {
-        return null;
-      }
-    }
-    const candidates = Object.values(this._hass.states || {}).filter((state) =>
-      state.entity_id?.startsWith("media_player."),
-    );
-    const maCandidates = candidates.filter((state) => this._looksLikeMusicAssistantEntity(state));
-    const matchById =
-      playerId &&
-      candidates.find((state) =>
-        state.entity_id === playerId ||
-        state.attributes?.mass_player_id === playerId ||
-        state.attributes?.player_id === playerId ||
-        state.attributes?.music_assistant_player_id === playerId ||
-        state.attributes?.music_assistant_id === playerId ||
-        state.attributes?.device_id === playerId,
-      );
-    if (matchById) {
-      return matchById.entity_id;
-    }
-    if (playerId && typeof playerId === "string") {
-      const slug = playerId
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "_")
-        .replace(/^_+|_+$/g, "");
-      if (slug) {
-        const candidateId = `media_player.${slug}`;
-        const candidateState = this._hass.states[candidateId];
-        if (candidateState && this._looksLikeMusicAssistantEntity(candidateState)) {
-          return candidateId;
-        }
-      }
-    }
-    if (!playerName || !maCandidates.length) {
-      return null;
-    }
-    const normalize = (value) =>
-      value
-        .toString()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "");
-    const normalizedName = normalize(playerName);
-    const matchByName = maCandidates.find((state) => {
-      const friendly = state.attributes?.friendly_name || "";
-      const stateName = state.attributes?.name || "";
-      const entitySuffix = state.entity_id?.split(".")[1] || "";
-      const normalized = [friendly, stateName, entitySuffix].map(normalize);
-      return normalized.some(
-        (value) =>
-          value === normalizedName ||
-          value.includes(normalizedName) ||
-          normalizedName.includes(value),
-      );
-    });
-    return matchByName?.entity_id || null;
-  }
-
-  async _getMusicAssistantEntityIds() {
-    const players = await this._fetchMusicAssistantPlayers();
-    if (!players.length) {
-      return [];
-    }
-    const airplayPlayers = players.filter((player) => this._isAirplayPlayer(player));
-    const entityIds = airplayPlayers
-      .map((player) => this._resolveMusicAssistantEntityId(player))
-      .filter(Boolean);
-    return Array.from(new Set(entityIds));
-  }
-
   _browseIntoLocal(item) {
     const sourceId = this._browseSourceId || this._getBrowseSource()?.id;
     const browseState = this._getBrowseState(sourceId);
@@ -1139,30 +1471,6 @@ class CortlandCastDedicatedPanel extends HTMLElement {
     this._renderBrowseGrid();
   }
 
-  _getMusicAssistantRootItems(items) {
-    const order = ["albums", "artists", "playlists"];
-    const picked = new Map();
-    const buckets = new Map(order.map((key) => [key, []]));
-    items.forEach((item) => {
-      const key = this._getBrowseCategoryKey(item);
-      if (key && buckets.has(key)) {
-        buckets.get(key).push(item);
-      }
-    });
-    order.forEach((key) => {
-      const candidates = buckets.get(key) || [];
-      const preferred =
-        candidates.find((item) => item?.can_expand) ||
-        candidates.find((item) => (item?.media_content_type || "").toLowerCase().includes(key)) ||
-        candidates[0];
-      if (preferred && !picked.has(key)) {
-        picked.set(key, preferred);
-      }
-    });
-    const ordered = order.map((key) => picked.get(key)).filter(Boolean);
-    return ordered.length ? ordered : items;
-  }
-
   _getBrowseEntityId() {
     const source = this._getBrowseSource();
     if (!source || !this._hass) {
@@ -1170,17 +1478,6 @@ class CortlandCastDedicatedPanel extends HTMLElement {
     }
     if (source.browse_entity && this._hass.states[source.browse_entity]) {
       return source.browse_entity;
-    }
-    if (source.id === "music_assistant") {
-      const candidates = [
-        "media_player.music_assistant",
-        "media_player.mass",
-        "media_player.musicassistant",
-      ];
-      const match = candidates.find((entityId) => this._hass.states[entityId]);
-      if (match) {
-        return match;
-      }
     }
     return this._getActiveEntityId();
   }
@@ -1196,10 +1493,6 @@ class CortlandCastDedicatedPanel extends HTMLElement {
     const source = this._getActiveSource();
     if (!source) {
       return [];
-    }
-    if (source.id === "music_assistant") {
-      const maEntityIds = await this._getMusicAssistantEntityIds();
-      return maEntityIds.map((entityId) => this._hass.states[entityId]).filter(Boolean);
     }
     let entityIds = Array.isArray(source.entities) ? source.entities.slice() : [];
     if (!entityIds.length && source.entity) {
@@ -1589,6 +1882,418 @@ class CortlandCastDedicatedPanel extends HTMLElement {
     this._browseModal?.classList.add("hidden");
   }
 
+  // ── Apple Music Modal ──
+
+  set panel(panel) {
+    this._panel = panel;
+    this._panelServerUrl = panel?.config?.server_url || "";
+  }
+
+  _getServerUrl() {
+    const url = this._panelServerUrl || this._config?.server_url;
+    return url ? String(url).trim().replace(/\/+$/, "") : "";
+  }
+
+  async _amFetch(path, params = {}) {
+    const base = this._getServerUrl();
+    if (!base) return null;
+    const url = new URL(path, base);
+    Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
+    try {
+      const resp = await fetch(url.toString(), { signal: AbortSignal.timeout(15000) });
+      if (!resp.ok) return null;
+      return await resp.json();
+    } catch (err) {
+      console.warn("AM fetch failed:", path, err);
+      return null;
+    }
+  }
+
+  _amFormatDuration(seconds) {
+    if (!seconds || isNaN(seconds)) return "";
+    const total = Math.round(Number(seconds));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${m}:${s.toString().padStart(2, "0")}`;
+  }
+
+  async _openAppleMusicModal() {
+    this._amModal?.classList.remove("hidden");
+    this._amDetailView = null;
+    this._amActiveTab = "charts";
+    this._amSearchQuery = "";
+    if (this._amSearchInput) this._amSearchInput.value = "";
+    this._amUpdateTabs();
+    if (!this._amChartsData) {
+      this._amLoading = true;
+      this._amRenderContent();
+      this._amChartsData = await this._amFetch("/catalog/charts", { limit: "25" });
+      this._amLoading = false;
+    }
+    this._amRenderContent();
+  }
+
+  _closeAppleMusicModal() {
+    this._amModal?.classList.add("hidden");
+  }
+
+  async _amSetActiveTab(tabName) {
+    if (!tabName) return;
+    this._amActiveTab = tabName;
+    this._amDetailView = null;
+    this._amUpdateTabs();
+    if (tabName === "foryou" && !this._amRecommendationsData) {
+      this._amLoading = true;
+      this._amRenderContent();
+      this._amRecommendationsData = await this._amFetch("/catalog/recommendations");
+      this._amLoading = false;
+    }
+    this._amRenderContent();
+  }
+
+  _amUpdateTabs() {
+    if (!this._amTabs) return;
+    this._amTabs.innerHTML = "";
+    const tabs = [
+      { key: "charts", label: "Charts" },
+      { key: "foryou", label: "For You" },
+    ];
+    if (this._amSearchData && this._amSearchQuery) {
+      tabs.push({ key: "search", label: "Search Results" });
+    }
+    tabs.forEach(({ key, label }) => {
+      const btn = document.createElement("button");
+      btn.className = "am-tab" + (key === this._amActiveTab ? " active" : "");
+      btn.dataset.tab = key;
+      btn.textContent = label;
+      this._amTabs.appendChild(btn);
+    });
+  }
+
+  async _amHandleSearch(query) {
+    if (!query) {
+      this._amSearchQuery = "";
+      this._amSearchData = null;
+      if (this._amActiveTab === "search") this._amActiveTab = "charts";
+      this._amUpdateTabs();
+      this._amRenderContent();
+      return;
+    }
+    this._amSearchQuery = query;
+    this._amActiveTab = "search";
+    this._amLoading = true;
+    this._amUpdateTabs();
+    this._amRenderContent();
+    this._amSearchData = await this._amFetch("/catalog/search", {
+      q: query, types: "songs,albums,artists,playlists", limit: "25",
+    });
+    this._amLoading = false;
+    this._amRenderContent();
+  }
+
+  _amRenderContent() {
+    if (!this._amContent) return;
+    this._amContent.innerHTML = "";
+    if (this._amLoading) {
+      this._amContent.appendChild(this._amCreateSpinner());
+      return;
+    }
+    if (this._amDetailView) {
+      this._amRenderDetail();
+      return;
+    }
+    switch (this._amActiveTab) {
+      case "charts": this._amRenderCharts(); break;
+      case "foryou": this._amRenderRecommendations(); break;
+      case "search": this._amRenderSearchResults(); break;
+    }
+  }
+
+  _amRenderCharts() {
+    const data = this._amChartsData;
+    if (!data) {
+      this._amContent.innerHTML = '<div class="am-empty">Unable to load charts.</div>';
+      return;
+    }
+    if (data.songs?.length) {
+      this._amContent.appendChild(this._amCreateSectionTitle("Top Songs"));
+      this._amContent.appendChild(this._amCreateSongList(data.songs));
+    }
+    if (data.albums?.length) {
+      this._amContent.appendChild(this._amCreateSectionTitle("Top Albums"));
+      this._amContent.appendChild(this._amCreateCardGrid(data.albums, "album"));
+    }
+    if (data.playlists?.length) {
+      this._amContent.appendChild(this._amCreateSectionTitle("Top Playlists"));
+      this._amContent.appendChild(this._amCreateCardGrid(data.playlists, "playlist"));
+    }
+  }
+
+  _amRenderRecommendations() {
+    const groups = this._amRecommendationsData;
+    if (!groups || !groups.length) {
+      this._amContent.innerHTML = '<div class="am-empty">No recommendations available.</div>';
+      return;
+    }
+    groups.forEach((group) => {
+      if (group.title) {
+        this._amContent.appendChild(this._amCreateSectionTitle(group.title));
+      }
+      if (group.albums?.length) {
+        this._amContent.appendChild(this._amCreateCardGrid(group.albums, "album"));
+      }
+      if (group.playlists?.length) {
+        this._amContent.appendChild(this._amCreateCardGrid(group.playlists, "playlist"));
+      }
+    });
+  }
+
+  _amRenderSearchResults() {
+    const data = this._amSearchData;
+    if (!data) {
+      this._amContent.innerHTML = '<div class="am-empty">No results found.</div>';
+      return;
+    }
+    let hasResults = false;
+    if (data.songs?.length) {
+      hasResults = true;
+      this._amContent.appendChild(this._amCreateSectionTitle("Songs"));
+      this._amContent.appendChild(this._amCreateSongList(data.songs));
+    }
+    if (data.albums?.length) {
+      hasResults = true;
+      this._amContent.appendChild(this._amCreateSectionTitle("Albums"));
+      this._amContent.appendChild(this._amCreateCardGrid(data.albums, "album"));
+    }
+    if (data.artists?.length) {
+      hasResults = true;
+      this._amContent.appendChild(this._amCreateSectionTitle("Artists"));
+      this._amContent.appendChild(this._amCreateCardGrid(data.artists, "artist"));
+    }
+    if (data.playlists?.length) {
+      hasResults = true;
+      this._amContent.appendChild(this._amCreateSectionTitle("Playlists"));
+      this._amContent.appendChild(this._amCreateCardGrid(data.playlists, "playlist"));
+    }
+    if (!hasResults) {
+      this._amContent.innerHTML = '<div class="am-empty">No results found.</div>';
+    }
+  }
+
+  async _amRenderDetail() {
+    if (!this._amContent || !this._amDetailView) return;
+    this._amContent.innerHTML = "";
+
+    const back = document.createElement("button");
+    back.className = "am-detail-back";
+    back.textContent = "\u2190 Back";
+    back.addEventListener("click", () => {
+      this._amDetailView = null;
+      this._amRenderContent();
+    });
+    this._amContent.appendChild(back);
+
+    const { type, id } = this._amDetailView;
+    let data = this._amDetailView.data;
+
+    if (!data) {
+      this._amContent.appendChild(this._amCreateSpinner());
+      if (type === "album") data = await this._amFetch(`/catalog/album/${id}`);
+      else if (type === "playlist") data = await this._amFetch(`/catalog/playlist/${id}`);
+      else if (type === "artist") data = await this._amFetch(`/catalog/artist/${id}`);
+      this._amDetailView.data = data;
+      this._amRenderDetail();
+      return;
+    }
+
+    const header = document.createElement("div");
+    header.className = "am-detail-header";
+
+    const art = document.createElement("img");
+    art.className = "am-detail-art" + (type === "artist" ? " circular" : "");
+    if (data.artwork_url) art.src = data.artwork_url;
+    art.alt = "";
+    header.appendChild(art);
+
+    const meta = document.createElement("div");
+    meta.className = "am-detail-meta";
+
+    const title = document.createElement("h2");
+    title.className = "am-detail-title";
+    title.textContent = data.title || data.name || "Unknown";
+    meta.appendChild(title);
+
+    if (data.artist || data.curator_name) {
+      const sub = document.createElement("p");
+      sub.className = "am-detail-subtitle";
+      sub.textContent = data.artist || data.curator_name;
+      meta.appendChild(sub);
+    }
+
+    if (data.track_count) {
+      const count = document.createElement("p");
+      count.className = "am-detail-subtitle";
+      count.textContent = `${data.track_count} tracks`;
+      meta.appendChild(count);
+    }
+
+    if (data.description) {
+      const desc = document.createElement("p");
+      desc.className = "am-detail-desc";
+      desc.textContent = data.description.replace(/<[^>]*>/g, "");
+      meta.appendChild(desc);
+    }
+
+    if (type === "album" || type === "playlist") {
+      const playAll = document.createElement("button");
+      playAll.className = "am-detail-play-all";
+      playAll.textContent = "\u25B6  Play All";
+      playAll.addEventListener("click", () => this._amPlayItem(type, id));
+      meta.appendChild(playAll);
+    }
+
+    header.appendChild(meta);
+    this._amContent.appendChild(header);
+
+    if (type === "artist") {
+      if (data.top_songs?.length) {
+        this._amContent.appendChild(this._amCreateSectionTitle("Top Songs"));
+        this._amContent.appendChild(this._amCreateSongList(data.top_songs));
+      }
+      if (data.albums?.length) {
+        this._amContent.appendChild(this._amCreateSectionTitle("Albums"));
+        this._amContent.appendChild(this._amCreateCardGrid(data.albums, "album"));
+      }
+    } else {
+      const tracks = data.tracks || [];
+      if (tracks.length) {
+        this._amContent.appendChild(this._amCreateSongList(tracks));
+      }
+    }
+  }
+
+  // ── Apple Music DOM Helpers ──
+
+  _amCreateSectionTitle(text) {
+    const h = document.createElement("h3");
+    h.className = "am-section-title";
+    h.textContent = text;
+    return h;
+  }
+
+  _amCreateSpinner() {
+    const div = document.createElement("div");
+    div.className = "am-spinner";
+    return div;
+  }
+
+  _amCreateSongList(songs) {
+    const list = document.createElement("div");
+    list.className = "am-song-list";
+    songs.forEach((song) => {
+      const row = document.createElement("button");
+      row.className = "am-song-row";
+
+      const art = document.createElement("img");
+      art.className = "am-song-art";
+      art.loading = "lazy";
+      art.alt = "";
+      if (song.artwork_url) art.src = song.artwork_url;
+      row.appendChild(art);
+
+      const info = document.createElement("div");
+      info.className = "am-song-info";
+
+      const titleEl = document.createElement("div");
+      titleEl.className = "am-song-title";
+      titleEl.textContent = song.title || "Unknown";
+      info.appendChild(titleEl);
+
+      const artistEl = document.createElement("div");
+      artistEl.className = "am-song-artist";
+      artistEl.textContent = song.artist || "";
+      info.appendChild(artistEl);
+
+      if (song.album) {
+        const albumEl = document.createElement("div");
+        albumEl.className = "am-song-album";
+        albumEl.textContent = song.album;
+        info.appendChild(albumEl);
+      }
+      row.appendChild(info);
+
+      if (song.duration) {
+        const dur = document.createElement("span");
+        dur.className = "am-song-duration";
+        dur.textContent = this._amFormatDuration(song.duration);
+        row.appendChild(dur);
+      }
+
+      row.addEventListener("click", () => this._amPlayItem("song", song.id));
+      list.appendChild(row);
+    });
+    return list;
+  }
+
+  _amCreateCardGrid(items, type) {
+    const grid = document.createElement("div");
+    grid.className = "am-card-grid";
+    items.forEach((item) => {
+      const card = document.createElement("button");
+      card.className = "am-card";
+
+      const art = document.createElement("img");
+      art.className = "am-card-art" + (type === "artist" ? " circular" : "");
+      art.loading = "lazy";
+      art.alt = "";
+      if (item.artwork_url) art.src = item.artwork_url;
+      card.appendChild(art);
+
+      const title = document.createElement("div");
+      title.className = "am-card-title";
+      title.textContent = item.title || item.name || "Unknown";
+      card.appendChild(title);
+
+      const subtitle = document.createElement("div");
+      subtitle.className = "am-card-subtitle";
+      subtitle.textContent = item.artist || item.curator_name || "";
+      card.appendChild(subtitle);
+
+      if (item.track_count) {
+        const badge = document.createElement("div");
+        badge.className = "am-card-badge";
+        badge.textContent = `${item.track_count} tracks`;
+        card.appendChild(badge);
+      }
+
+      card.addEventListener("click", () => {
+        if (type === "song") {
+          this._amPlayItem("song", item.id);
+        } else {
+          this._amDetailView = { type, id: item.id, data: null };
+          this._amRenderContent();
+        }
+      });
+
+      grid.appendChild(card);
+    });
+    return grid;
+  }
+
+  _amPlayItem(type, id) {
+    if (!this._hass || !id) return;
+    const entityId = this._getPlayEntityId();
+    if (!entityId) return;
+    const prefixMap = { song: "catalog_song", album: "catalog_album", playlist: "catalog_playlist" };
+    const prefix = prefixMap[type];
+    if (!prefix) return;
+    this._hass.callService("media_player", "play_media", {
+      entity_id: entityId,
+      media_content_type: "music",
+      media_content_id: `${prefix}:${id}`,
+    });
+  }
+
   _openPlaylists() {
     this._playlistModal?.classList.remove("hidden");
     this._syncPlaylists();
@@ -1659,22 +2364,23 @@ class CortlandCastDedicatedPanel extends HTMLElement {
       if (!playlist?.id) {
         return;
       }
-      const button = document.createElement("button");
-      button.className = "playlist-button";
+      const card = document.createElement("button");
+      card.className = "playlist-card";
       const icon = document.createElement("ha-icon");
       icon.setAttribute("icon", playlist.icon || "mdi:playlist-music");
-      const label = document.createElement("span");
-      label.textContent = playlist.name || playlist.id;
-      button.appendChild(icon);
-      button.appendChild(label);
-      button.addEventListener("click", () => {
+      card.appendChild(icon);
+      const name = document.createElement("span");
+      name.className = "playlist-card-name";
+      name.textContent = playlist.name || playlist.id;
+      card.appendChild(name);
+      card.addEventListener("click", () => {
         this._hass.callService("media_player", "play_media", {
           entity_id: controllerState.entity_id,
           media_content_type: "playlist",
           media_content_id: playlist.id,
         });
       });
-      this._playlistModalGrid.appendChild(button);
+      this._playlistModalGrid.appendChild(card);
     });
   }
 
@@ -1753,29 +2459,37 @@ class CortlandCastDedicatedPanel extends HTMLElement {
     const sourceLabel = source?.label ? ` • ${source.label}` : "";
     this._browseTitle.textContent = `${current?.title || "Library"}${sourceLabel}`;
     const items = Array.isArray(current?.children) ? current.children : [];
-    const isMusicAssistant = this._isMusicAssistantSourceId(sourceId);
-    const isRoot = browseState.stack.length <= 1;
     const filter = (this._browseFilter || "").trim().toLowerCase();
-    let viewItems = items;
-    if (isMusicAssistant && isRoot && !filter) {
-      viewItems = this._getMusicAssistantRootItems(items);
-    }
-    let filtered = filter
-      ? viewItems.filter((item) => (item.title || "").toLowerCase().includes(filter))
-      : viewItems;
-    if (filter && !filtered.length && viewItems !== items) {
-      filtered = items.filter((item) => (item.title || "").toLowerCase().includes(filter));
-    }
+    const filtered = filter
+      ? items.filter((item) => (item.title || "").toLowerCase().includes(filter))
+      : items;
     this._browseGrid.innerHTML = "";
     filtered.forEach((item) => {
       const button = document.createElement("button");
-      button.className = "browse-item";
-      const icon = document.createElement("ha-icon");
-      icon.setAttribute("icon", this._browseIconFor(item));
+      button.className = "browse-item-enhanced";
+
+      const thumbUrl = item.thumbnail;
+      if (thumbUrl) {
+        const img = document.createElement("img");
+        img.className = "browse-item-thumb";
+        img.loading = "lazy";
+        img.alt = "";
+        img.src = thumbUrl;
+        button.appendChild(img);
+      } else {
+        const iconWrap = document.createElement("div");
+        iconWrap.className = "browse-item-icon-wrap";
+        const icon = document.createElement("ha-icon");
+        icon.setAttribute("icon", this._browseIconFor(item));
+        iconWrap.appendChild(icon);
+        button.appendChild(iconWrap);
+      }
+
       const label = document.createElement("span");
+      label.className = "browse-item-label";
       label.textContent = item.title || item.media_content_id || "Item";
-      button.appendChild(icon);
       button.appendChild(label);
+
       button.addEventListener("click", () => {
         if (
           Array.isArray(item?.children) &&

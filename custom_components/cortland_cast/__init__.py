@@ -10,7 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN, CONF_SHOW_PANEL
+from .const import DOMAIN, CONF_HOST, CONF_PORT, CONF_SHOW_PANEL
 from .panel import (
     async_register_panel,
     async_register_dedicated_panel,
@@ -179,7 +179,10 @@ async def _async_update_panel_for_entry(hass: HomeAssistant, entry: ConfigEntry)
             if registered:
                 domain_data["_panel_registered"] = True
         if not domain_data.get("_dedicated_panel_registered"):
-            dedicated_registered = await async_register_dedicated_panel(hass)
+            host = entry.options.get(CONF_HOST, entry.data.get(CONF_HOST, "localhost"))
+            port = entry.options.get(CONF_PORT, entry.data.get(CONF_PORT, 7766))
+            server_url = f"http://{host}:{port}"
+            dedicated_registered = await async_register_dedicated_panel(hass, server_url=server_url)
             if dedicated_registered:
                 domain_data["_dedicated_panel_registered"] = True
     else:
